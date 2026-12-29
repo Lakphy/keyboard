@@ -4,7 +4,7 @@ APP := $(BUILD)/keyboard.app
 RES := $(APP)/Contents/Resources
 BIN := .build/release
 
-.PHONY: all app compile test check check-mixed verify preview install bench
+.PHONY: all app compile test check check-mixed verify package release preview install bench
 all: app
 
 compile:
@@ -32,6 +32,7 @@ app: compile $(BUILD)/KeyboardMenu.tiff | $(BUILD)
 	codesign --verify --strict --verbose=2 "$(APP)"
 
 test:
+	python3 -B -m unittest discover -s Tests/Release
 	swift test
 
 check: app
@@ -43,6 +44,12 @@ check-mixed: app
 
 verify: test check check-mixed
 	python3 Tests/Regression/compare.py
+
+package: verify
+	./Scripts/release.sh --package --skip-build
+
+release: verify
+	./Scripts/release.sh --skip-build
 
 preview: app
 	open -n "$(APP)" --args --preview

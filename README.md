@@ -6,7 +6,7 @@
   <h1>keyboard</h1>
   <p>一款在 Mac 上离线运行的简体拼音输入法</p>
   <p>macOS 27 · Swift · InputMethodKit · SwiftUI</p>
-  <p><a href="README.en.md">English</a> · <a href="Docs/Usage.md">按键与词库</a> · <a href="Docs/Development.md">构建与测试</a> · <a href="THIRD_PARTY_NOTICES.md">数据来源</a></p>
+  <p><a href="README.en.md">English</a> · <a href="Docs/Usage.md">按键与词库</a> · <a href="Docs/Development.md">构建与测试</a> · <a href="RELEASING.md">打包与发布</a> · <a href="THIRD_PARTY_NOTICES.md">数据来源</a></p>
 </div>
 
 <p align="center">
@@ -36,7 +36,7 @@
 
 ## 项目状态
 
-当前版本 **0.9.2**，目标系统为 **macOS 27**。已在 Apple Silicon 上验证。仓库包括 Swift 源码、离线词表、[分层应用图标](Packaging/keyboard.icon)和回归测试。当前构建仅使用本机临时签名，未提供经过 Developer ID 签名和公证的安装包。
+当前版本见[更新日志](CHANGELOG.md)，目标系统为 **macOS 27**。已在 Apple Silicon 上验证。仓库包括 Swift 源码、离线词表、[分层应用图标](Packaging/keyboard.icon)和回归测试。[Actions](https://github.com/Lakphy/keyboard/actions/workflows/package.yml) 提供临时签名测试包。正式版本的签名和公证状态以[发布说明](https://github.com/Lakphy/keyboard/releases)为准。
 
 [构建与测试](Docs/Development.md) 说明如何预览、验证、安装和移除输入源。预览无需注册系统输入源。项目仍在开发中，暂未提供双拼和竖排候选。
 

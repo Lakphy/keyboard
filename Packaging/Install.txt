@@ -1,0 +1,22 @@
+keyboard  ·  macOS 27+  ·  Apple Silicon
+
+安装
+
+1. 在访达按 ⇧⌘G，输入 ~/Library/Input Methods/ 并按回车。若该目录不存在，请在 ~/Library/ 中创建 Input Methods 文件夹。
+2. 把 keyboard.app 复制到这个文件夹。更新前切换到其他输入法，保留旧包的备份。
+3. 如果使用的是 DMG，推出磁盘映像。注销当前 macOS 账户并重新登录，让系统加载新版本。
+4. 打开「系统设置 → 键盘 → 文字输入 → 编辑」，点 ＋，在简体中文输入法中添加 keyboard。从菜单栏选中它，输入 nihao 后按空格即可试打。
+
+应用包只应放在输入法目录。直接打开压缩包或磁盘映像中的应用只会进入试打模式。
+请先核对发布页上的签名状态和 SHA256SUMS.txt。临时签名的测试构建没有经过 Apple 公证，macOS 可能阻止运行。
+移除时先切到其他输入法，在系统设置中移除 keyboard，再移走上述应用包。个人词库保存在 ~/Library/Application Support/keyboard/。
+
+Installation
+
+1. In Finder, press ⇧⌘G and go to ~/Library/Input Methods/. Create the Input Methods folder under ~/Library/ if needed.
+2. Copy keyboard.app into that folder. Before upgrading, switch to another input source and back up the old app.
+3. Eject the disk image if applicable. Log out of your macOS account and sign back in to load the new version.
+4. In System Settings → Keyboard → Text Input → Edit, click + and add keyboard under Chinese, Simplified. Select it in the input menu and type nihao followed by Space.
+
+Opening the app outside an Input Methods folder launches the preview. Check the signing status and SHA256SUMS.txt on the release page. macOS may block ad hoc test builds, which are not notarized.
+To uninstall, switch to another input source, remove keyboard from System Settings, then remove keyboard.app. Personal data stays in ~/Library/Application Support/keyboard/.

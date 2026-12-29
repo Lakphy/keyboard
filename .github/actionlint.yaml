@@ -1,0 +1,4 @@
+# The xcode-27 label is GitHub-hosted. Older actionlint versions need an
+# explicit label entry until their built-in list catches up.
+self-hosted-runner:
+  labels: [xcode-27]

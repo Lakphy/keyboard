@@ -29,7 +29,7 @@ The input method runs locally. Learning is off by default. Personal phrases and 
 
 ## Development status
 
-Version **0.9.2** targets macOS 27. The app uses Swift, InputMethodKit, AppKit and SwiftUI. The repository includes the lexicons used by normal builds. `make verify` runs the Swift tests, an isolated app check and candidate ranking regressions. It requires a logged-in Mac with Xcode 27 and Python 3. The build uses ad hoc signing. There is no notarized installer.
+The [current version](CHANGELOG.md) targets macOS 27. The app uses Swift, InputMethodKit, AppKit and SwiftUI. The repository includes the lexicons used by normal builds. `make verify` runs the Swift tests, an isolated app check and candidate ranking regressions. It requires a logged-in Mac with Xcode 27 and Python 3. The [Package workflow](https://github.com/Lakphy/keyboard/actions/workflows/package.yml) produces ad hoc test builds. Check the [release notes](https://github.com/Lakphy/keyboard/releases) for signing and notarization status. See [packaging instructions](RELEASING.md) for details.
 
 ## Rights
 

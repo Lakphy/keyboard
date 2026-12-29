@@ -29,7 +29,7 @@ make preview
 
 | 命令 | 检查内容 |
 | --- | --- |
-| `make test` | 引擎、选词会话、设置、学习记录、视图布局及 NSTextView 交互 |
+| `make test` | 版本与草稿保护、引擎、选词会话、设置、学习记录、视图布局及 NSTextView 交互 |
 | `make check` | 应用包签名、图标引用、独立连接名的 IMKServer 和 48 轮跨帧交互 |
 | `make check-mixed` | 对照加入英文前后的拼音候选和预编辑文字，详见[混排记录](English/mixed.md) |
 | `python3 Tests/Regression/compare.py` | 80 组拼音固定样本，检查首选和前七项命中数 |
@@ -38,6 +38,10 @@ make preview
 | `.build/release/keyboard-tool query build/pinyin.kbd kaixin jsj` | 查看分词结果与前十个候选 |
 
 单独运行 Python 回归脚本和查询工具前需要先执行 `make app`。固定样本只用于追踪回归，不能代表日常输入的总体准确率。
+
+## 分发包
+
+运行 `make package` 生成临时签名 ZIP，或运行 `make release` 生成 DMG、ZIP、发布说明和校验和。详见[打包与发布](../RELEASING.md)。
 
 ## 安装和移除
 

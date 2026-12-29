@@ -44,3 +44,6 @@ phrases.json
 /Tools/Motion/
 /Tools/Performance/
 /Tests/Regression/pixels.py
+
+# Local release archives
+/dist/
