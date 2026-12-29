@@ -77,6 +77,7 @@ public final class PinyinEngine: ConversionEngine {
     public var personal = PersonalDictionary()
     public var learningEnabled = false
     public var catalog: CharacterCatalog?
+    public var strokes: StrokeIndex?
     private let learning: LearningStore?
 
     public init(lexicon: Lexicon, learning: LearningStore? = nil) {
@@ -85,16 +86,25 @@ public final class PinyinEngine: ConversionEngine {
     }
 
     public func accepts(_ c: Character, after input: String) -> Bool {
-        if c == "'" { return !input.isEmpty && input.last != "'" }
+        if c == "'" { return !input.isEmpty }
         return c.isASCII && c.isLowercase
     }
 
     private static let symbols: [Character: String] = [
         ",": "，", ".": "。", "?": "？", "!": "！", ":": "：", ";": "；",
         "<": "《", ">": "》", "(": "（", ")": "）", "[": "【", "]": "】",
-        "\\": "、", "\"": "“", "'": "‘", "~": "～", "^": "……", "_": "——", "$": "￥"
+        "\\": "、", "\"": "“", "'": "‘", "~": "～", "^": "……", "_": "——", "$": "¥",
+        "`": "·", "{": "「", "}": "」", "|": "｜", "…": "……"
     ]
     public func punctuation(_ c: Character) -> String? { Self.symbols[c] }
+
+    public func spellingSymbol(_ c: Character) -> SpellingSymbol? {
+        switch c {
+        case ".": .period
+        case "@", "#", "+", "-", "_", "/": .literal
+        default: nil
+        }
+    }
 
     public func recordSelection(input: String, text: String) {
         if learningEnabled { learning?.record(input: input, text: text) }
@@ -114,6 +124,22 @@ public final class PinyinEngine: ConversionEngine {
         "太阳": "☀️", "星星": "⭐️", "月亮": "🌙", "彩虹": "🌈", "下雨": "🌧️",
         "苹果": "🍎", "西瓜": "🍉", "咖啡": "☕️", "啤酒": "🍺", "奶茶": "🧋",
         "十": "🔟", "石": "🪨", "猫": "🐱", "狗": "🐶", "熊猫": "🐼", "火箭": "🚀", "飞机": "✈️"
+    ]
+
+    // A symbol belongs to its complete name, never to a substring of a
+    // sentence. Keep the Hanzi candidate first, including for homophones.
+    private static let namedSymbols: [String: [String]] = [
+        "摄氏度": ["°C", "℃"], "华氏度": ["°F", "℉"], "百分号": ["%"], "千分号": ["‰"],
+        "等于": ["🟰", "="], "等号": ["="], "不等于": ["≠"], "约等于": ["≈"],
+        "大于": [">"], "小于": ["<"], "大于等于": ["≥"], "小于等于": ["≤"],
+        "加号": ["➕", "+"], "减号": ["➖", "−"], "加减号": ["±"],
+        "乘号": ["✖️", "×"], "除号": ["➗", "÷"], "乘": ["✖️"], "除": ["➗"],
+        "箭头": ["➡️", "→"], "左箭头": ["⬅️", "←"], "右箭头": ["➡️", "→"],
+        "上箭头": ["⬆️", "↑"], "下箭头": ["⬇️", "↓"], "五角星": ["⭐️", "★", "☆"],
+        "对": ["✅"], "错": ["❌"], "对勾": ["✓", "✔️"], "叉号": ["❎", "×"], "圆圈": ["⭕️", "〇"],
+        "问号": ["❓", "？"], "感叹号": ["❗️", "！"], "冒号": ["："], "分号": ["；"],
+        "句号": ["。"], "逗号": ["，"], "顿号": ["、"], "井号": ["#"], "星号": ["*"],
+        "引号": ["“”"], "括号": ["（）"], "书名号": ["《》"], "破折号": ["——"], "省略号": ["……"]
     ]
 
     // Lower-confidence associations belong only in the explicit emoji tab.
@@ -203,22 +229,29 @@ public final class PinyinEngine: ConversionEngine {
     private func convert(_ input: String, preferComplete: Bool) -> Conversion {
         let empty = Conversion(markedText: input, candidates: [])
         guard !input.isEmpty, input.utf8.count <= 127 else { return empty }
-        var keys: [UInt8] = []
+        if input.utf8.first == UInt8(ascii: "u"), let strokes {
+            let custom = !personal.entries.isEmpty &&
+                personal.entries[input.utf8.reduce(Lexicon.seed, Lexicon.step)]?.contains { $0.spelling == input } == true
+            if !custom, let result = strokes.convert(input) { return result }
+        }
+        var typed: [UInt8] = []
         var ends: [Int] = []
-        keys.reserveCapacity(min(64, input.utf8.count))
+        typed.reserveCapacity(min(64, input.utf8.count))
         ends.reserveCapacity(min(64, input.utf8.count))
         var forced: UInt64 = 0
         for (i, byte) in input.utf8.enumerated() {
             if byte == 39 {
                 guard !ends.isEmpty else { return empty }
-                forced |= 1 << keys.count
+                forced |= 1 << typed.count
                 ends[ends.count - 1] = i + 1
             } else {
-                guard (97...122).contains(byte), keys.count < 64 else { return empty }
-                keys.append(byte)
+                guard (97...122).contains(byte), typed.count < 64 else { return empty }
+                typed.append(byte)
                 ends.append(i + 1)
             }
         }
+        let keys = PinyinSpelling.lookupKey(typed, boundaries: forced)
+        let literalShortcuts = !personal.entries.isEmpty && typed != keys
         let n = keys.count
         guard n > 0 else { return empty }
         var routes = [Route?](repeating: nil, count: n + 1)
@@ -229,25 +262,35 @@ public final class PinyinEngine: ConversionEngine {
         lexicon.withLookup { lookup in
             for start in (0..<n).reversed() {
                 var hash = Lexicon.seed
+                var typedHash = Lexicon.seed
                 for i in start..<n {
                     hash = Lexicon.step(hash, keys[i])
+                    if literalShortcuts { typedHash = Lexicon.step(typedHash, typed[i]) }
                     let end = i + 1
                     if start > 0 && routes[end] == nil { continue }
                     let key = keys[start..<end]
+                    // A single initial immediately before literal v can
+                    // resolve the same way it would at the end of a word.
+                    let final = end == n || (key.count == 1 && keys[end] == UInt8(ascii: "v")
+                        && routes[end] != nil && routes[end]?.head == nil)
                     let mask = (forced >> start) & (UInt64.max >> (64 - key.count))
                     let limit = start == 0 ? 320 : (preferComplete && end == n ? 12 : 1)
                     var matches: [Word] = []
                     var selected: Word?
-                    if personal.lengths & (1 << (key.count - 1)) != 0, let custom = personal.entries[hash] {
+                    // A literal shortcut such as "jv" takes precedence over
+                    // the equivalent Pinyin spelling in the personal lexicon.
+                    if personal.lengths & (1 << (key.count - 1)) != 0,
+                       let custom = (literalShortcuts ? personal.entries[typedHash] : nil) ?? personal.entries[hash] {
                         let words = custom.lazy.filter {
-                            $0.word.boundaries & mask == mask && $0.spelling.utf8.elementsEqual(key)
+                            $0.word.boundaries & mask == mask && ($0.spelling.utf8.elementsEqual(key)
+                                || (literalShortcuts && $0.spelling.utf8.elementsEqual(typed[start..<end])))
                         }
                         // A personal entry always ranks above built-in words.
                         // Only the visible prefix needs both candidate lists.
                         if start != 0 {
                             selected = words.first?.word
                         } else {
-                            _ = lookup(key, hash, mask, limit, end == n, end < n, &matches)
+                            _ = lookup(key, hash, mask, limit, final, end < n, &matches)
                             let entries = words.prefix(128).map(\.word)
                             if end == n && !entries.isEmpty { personalized = true }
                             matches.insert(contentsOf: entries, at: 0)
@@ -255,9 +298,12 @@ public final class PinyinEngine: ConversionEngine {
                         }
                     }
                     if selected == nil {
-                        selected = lookup(key, hash, mask, limit, end == n, start == 0 && end < n, &matches)
+                        selected = lookup(key, hash, mask, limit, final, start == 0 && end < n, &matches)
                     }
                     guard let first = selected else { continue }
+                    // A lone v is literal, not the beginning of a brand name
+                    // such as VSCode. Explicit shortcuts still work.
+                    if key.count == 1 && key.first == UInt8(ascii: "v") && first.match == .partial { continue }
                     if start == 0 {
                         if end == n {
                             full = matches
@@ -313,7 +359,29 @@ public final class PinyinEngine: ConversionEngine {
                                               end: end, head: primary)
                     }
                 }
+                // An isolated v inside otherwise valid Pinyin can be literal.
+                // Only fill a missing route. Keep real syllables, custom codes
+                // and English matches ahead of this mixed reading.
+                if start > 0, keys[start] == UInt8(ascii: "v"), routes[start] == nil,
+                   keys[start - 1] != UInt8(ascii: "l"), keys[start - 1] != UInt8(ascii: "n"),
+                   forced & (1 << start) == 0, let tail = routes[start + 1] {
+                    routes[start] = Route(cost: tail.cost + 40, text: "v" + tail.text,
+                                          mask: (1 << start) | tail.mask, end: start + 1, head: nil)
+                }
             }
+        }
+        // Deleting the initial of a syllable can leave a bare i, u or v.
+        // Keep it literal and let the remaining syllables be converted.
+        // Real words, personal entries and full stroke codes win first.
+        if routes[0] == nil, full.isEmpty, n > 1, forced == 0,
+           keys[0] == UInt8(ascii: "i") || keys[0] == UInt8(ascii: "u") || keys[0] == UInt8(ascii: "v"),
+           let tail = routes[1], tail.text.unicodeScalars.first?.properties.isIdeographic == true {
+            routes[0] = Route(cost: tail.cost + 40, text: String(input.prefix(1)) + tail.text,
+                              mask: 1 | tail.mask, end: 1, head: nil)
+        }
+        if routes[0] == nil, full.isEmpty, n > 1, input.allSatisfy({ $0 == "v" }) {
+            let marked = Array(repeating: "v", count: n).joined(separator: " ")
+            return Conversion(markedText: marked, candidates: [Candidate(marked, consumed: n)])
         }
         if preferComplete && routes[0] == nil { return convert(input) }
         var result: [Candidate] = []
@@ -325,7 +393,15 @@ public final class PinyinEngine: ConversionEngine {
         }
         let learned = learningEnabled ? learning?.preferred(for: input) : nil
         if let learned { add(learned, n) }
-        if let best = routes[0] { add(best.text, n) }
+        func addNamedSymbols(_ text: String) {
+            if let symbols = Self.namedSymbols[text] {
+                for symbol in symbols { add(symbol, n) }
+            }
+        }
+        if let best = routes[0] {
+            add(best.text, n)
+            if best.head?.match == .exact && best.end == n { addNamedSymbols(best.text) }
+        }
         if let best = routes[0], let symbol = Self.emoji[best.text] { add(symbol, n) }
         if let best = routes[0], let completion = full.first(where: {
             $0.match == .completion && $0.text.hasPrefix(best.text)
@@ -337,7 +413,10 @@ public final class PinyinEngine: ConversionEngine {
                $0.match == .partial && $0.boundaries == head.boundaries && $0.boundaries != 1
                    && $0.frequency > head.frequency
            }) { add(pending.text, n) }
-        for item in full.prefix(4) where item.match == .exact { add(item.text, n) }
+        for item in full.prefix(4) where item.match == .exact {
+            add(item.text, n)
+            if item.text != routes[0]?.text { addNamedSymbols(item.text) }
+        }
         if result.count < 4 {
             for text in alternatives(routes, keys: keys, preferComplete: preferComplete) { add(text, n) }
         }
@@ -387,15 +466,17 @@ public final class PinyinEngine: ConversionEngine {
             for item in words where item.match == .exact { add(item.text, end) }
         }
         var marked: [UInt8] = []
-        marked.reserveCapacity(n + segmentation.nonzeroBitCount + forced.nonzeroBitCount)
-        for i in 0..<n {
-            if i > 0 && segmentation & (1 << i) != 0 {
-                if forced & (1 << i) != 0 { marked.append(39) }
-                marked.append(32)
+        marked.reserveCapacity(input.utf8.count + segmentation.nonzeroBitCount)
+        // Multiple apostrophes impose one boundary but each occupies a
+        // position in the marked text, including after the final syllable.
+        var letter = 0
+        for byte in input.utf8 {
+            if byte != 39 {
+                if letter > 0 && segmentation & (1 << letter) != 0 { marked.append(32) }
+                letter += 1
             }
-            marked.append(keys[i])
+            marked.append(byte)
         }
-        if input.last == "'" { marked.append(39) }
         // The cheapest path may join several words. Protect both a complete
         // dictionary reading and a sentence made entirely of full readings.
         func spellsSentence() -> Bool {
@@ -409,6 +490,8 @@ public final class PinyinEngine: ConversionEngine {
         let match: Conversion.Match
         if learned != nil || personalized {
             match = .preferred
+        } else if let first = routes[0], first.head == nil {
+            match = .literalPrefix
         } else if hasExact || spellsSentence() {
             match = .full
         } else if let head = full.first, let first = head.text.utf8.first, first >= 128,

@@ -159,3 +159,28 @@ import Testing
         #expect(f.editor.string == target.text)
     }
 }
+
+extension EnglishSessionTests {
+    @Test func toneCyclingKeepsEnglishAndStrokeShortcutsIntact() throws {
+        let f = try Fixture()
+        defer { f.session.hide() }
+        let data = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "Data")
+        f.runtime.engine.catalog = try CharacterCatalog(url: data.appending(path: "characters.tsv"))
+        f.runtime.engine.strokes = try StrokeIndex(url: data.appending(path: "strokes.tsv"))
+        for word in ["apple", "video", "have", "us", "up", "user"] {
+            f.editor.string = ""
+            try f.type(word)
+            #expect(try f.key("", 48))
+            #expect(f.editor.string == word)
+            #expect(try f.key("", 36))
+            #expect(f.editor.string == word && !f.editor.hasMarkedText())
+        }
+        f.editor.string = ""
+        try f.type("ux")
+        #expect(f.editor.string == "画＊")
+        #expect(f.session.composition.candidates.contains { $0.text == "UX" })
+        #expect(try f.key(" ", 49))
+        #expect(f.editor.string == "一")
+    }
+}

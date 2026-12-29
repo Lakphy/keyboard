@@ -9,6 +9,12 @@ import KeyboardPreferences
     func insert(_ text: String)
     var caretRect: NSRect { get }
     var clientLevel: Int { get }
+    var followsDigit: Bool? { get }
+}
+
+// Swift's isNumber also includes characters such as 一, 两 and 十.
+extension Character {
+    var isDecimalDigit: Bool { unicodeScalars.count == 1 && unicodeScalars.first?.properties.numericType == .decimal }
 }
 
 let insertion = NSRange(location: NSNotFound, length: 0)
@@ -23,6 +29,7 @@ let insertion = NSRange(location: NSNotFound, length: 0)
     private let preferences: PreferenceStore
     weak var client: (any TextClient)?
     private var cadence = TypingCadence()
+    private var interruptedNumber = false
     private var lastMarked = ""
     private var lastMarkedCaret = 0
     private var lastCaret: NSRect?
@@ -53,12 +60,42 @@ let insertion = NSRange(location: NSNotFound, length: 0)
         let flags = event.modifierFlags
         guard flags.intersection([.command, .control]).isEmpty else { return false }
         if flags.contains(.option) {
-            if event.keyCode == 48 { return composition.isWordCompletion ? false : send(.cycleTone) }
-            if let raw = event.charactersIgnoringModifiers, raw.count == 1, let c = raw.first,
-               c.isASCII && c.isNumber {
-                return composition.isActive ? send(.literal(raw)) : apply(.commit(raw))
+            if flags.contains(.shift), event.keyCode == 4 {
+                if !event.isARepeat { preferences.chinesePunctuation.toggle() }
+                return true
             }
-            return false
+            if event.keyCode == 48 {
+                return !composition.isWordCompletion && send(flags.contains(.shift) ? .previousTone : .cycleTone)
+            }
+            if !flags.contains(.shift), let raw = event.charactersIgnoringModifiers, raw.count == 1, let c = raw.first,
+               c.isASCII && c.isNumber {
+                return send(.literal(raw))
+            }
+            // Preserve the keyboard layout's Option symbols. During composition
+            // they confirm the current candidate, just like ordinary punctuation.
+            if !flags.contains(.shift), event.keyCode == 41, preferences.chinesePunctuation,
+               !composition.isWordCompletion { return send(.character("…")) }
+            if !composition.isActive, !flags.contains(.shift), preferences.chinesePunctuation {
+                if event.keyCode == 33 { return send(.character("\"")) }
+                if event.keyCode == 30 { return send(.character("'")) }
+            }
+            if composition.isActive, !composition.isWordCompletion {
+                if event.keyCode == 39 { commitRaw(); return true }
+                if !flags.contains(.shift), let raw = event.charactersIgnoringModifiers, raw.count == 1,
+                   let c = raw.first, "=[]".contains(c) { return send(.character(c)) }
+                if let text = event.characters, text.count == 1, let symbol = text.first,
+                   !symbol.isASCII, symbol.isSymbol || symbol.isPunctuation {
+                    return send(.character(symbol))
+                }
+            }
+            // IMK can deliver navigation as a control character. With a
+            // marked range, letting it pass replaces the spelling in TextEdit.
+            guard composition.isActive else { return false }
+            switch event.keyCode {
+            case 51: return send(.deleteSyllable)
+            case 36, 76, 53, 115...117, 119, 121, 123...126: break
+            default: return false
+            }
         }
         if flags.contains(.capsLock) {
             commitRaw()
@@ -67,15 +104,20 @@ let insertion = NSRange(location: NSNotFound, length: 0)
         let key: InputKey
         switch event.keyCode {
         case 36, 76: key = .enter
+        case 65: key = composition.isWordCompletion ? .character(".") : .keypadDecimal
         case 49: key = flags.contains(.shift) && !composition.isWordCompletion ? .structureShortcut : .space
         case 51: key = flags.contains(.shift) && !composition.isWordCompletion ? .endOfSpelling : .backspace
         case 53: key = .cancel
+        case 115: key = .startOfSpelling
+        case 117: key = .deleteForward
+        case 119: key = .endKey
         case 123: key = .move(-1)
         case 124: key = .move(1)
         case 126: key = composition.expanded && composition.rowIndex == 0 ? .toggleExpansion : .page(-1)
         case 125: key = composition.expanded ? .page(1) : .toggleExpansion
-        case 116: key = .page(-1)
-        case 121: key = .page(1)
+        case 116, 121:
+            guard composition.expanded else { return composition.isActive }
+            key = .page(event.keyCode == 116 ? -1 : 1)
         case 48:
             if composition.isWordCompletion {
                 if flags.contains(.shift) { return send(.move(-1)) }
@@ -91,18 +133,41 @@ let insertion = NSRange(location: NSNotFound, length: 0)
                 key = backwards ? .previousTone : .cycleTone
             }
         default:
-            guard let text = event.characters, text.count == 1, let c = text.first,
-                  let ascii = c.asciiValue, (33...126).contains(ascii) else { return false }
-            key = .character(flags.contains(.shift) && c.isLowercase ? Character(c.uppercased()) : c)
+            guard let text = event.characters else { return false }
+            if text.count == 1, let c = text.first, let ascii = c.asciiValue, (33...126).contains(ascii) {
+                key = .character(flags.contains(.shift) && c.isLowercase ? Character(c.uppercased()) : c)
+            } else {
+                // A layout may supply an already converted punctuation glyph.
+                // Passing it on would let the client overwrite the marked range.
+                guard let mapped = Self.punctuationKeys[event.keyCode] else { return false }
+                let c = flags.contains(.shift) ? mapped.shifted : mapped.normal
+                guard engine.punctuation(c) == text || (c == "\"" && text == "”") || (c == "'" && text == "’")
+                    else { return false }
+                if send(.character(c)) { return true }
+                // For decimals and half-width mode the client would otherwise
+                // insert the converted glyph instead of the plain key.
+                return apply(.commit(String(c)))
+            }
         }
         return send(key)
     }
 
+    private static let punctuationKeys: [UInt16: (normal: Character, shifted: Character)] = [
+        18: ("1", "!"), 21: ("4", "$"), 22: ("6", "^"), 25: ("9", "("), 29: ("0", ")"),
+        27: ("-", "_"), 33: ("[", "{"), 30: ("]", "}"), 39: ("'", "\""), 41: (";", ":"),
+        42: ("\\", "|"), 43: (",", "<"), 44: ("/", "?"), 47: (".", ">"), 50: ("`", "~")
+    ]
+
     @discardableResult func send(_ key: InputKey) -> Bool {
+        if composition.isLiteral {
+            composition.usePunctuation = !composition.isWordCompletion && preferences.chinesePunctuation
+            return apply(composition.handle(key))
+        }
         // Shift starts one English word. Subsequent letters keep their own
         // case, including after Shift is released. Never flush a second
         // capital as a separate word.
-        if case .character(let c) = key, c.isASCII, c.isUppercase, !composition.isWordCompletion {
+        if case .character(let c) = key, c.isASCII, c.isUppercase, !composition.isWordCompletion,
+           !composition.hasPendingPeriod {
             if pinyin.isActive {
                 let raw = pinyin.raw
                 if !pinyin.navigating, !pinyin.expanded, pinyin.markedCaret == pinyin.display.utf16.count,
@@ -130,19 +195,33 @@ let insertion = NSRange(location: NSNotFound, length: 0)
             }
             confirmation = composition.pageStart + number - 1
         }
-        if composition.isActive && !composition.isWordCompletion && !composition.expanded {
+        if composition.isActive && !composition.isWordCompletion {
             switch key {
-            case .move(-1) where composition.selection == 0:
+            case .move(-1) where composition.selection == 0 && composition.category == .frequency:
                 return apply(composition.handle(.shortenSegment))
-            case .character("="), .character("-"), .character("["), .character("]"), .page(1):
-                return apply(composition.handle(.toggleExpansion))
+            case .character("="), .character("]"), .page(1):
+                if !composition.expanded && !composition.candidates.isEmpty {
+                    return apply(composition.handle(.toggleExpansion))
+                }
             default: break
             }
         }
         // Snapshot before a commit resets the composition's navigation state.
         let editing = !composition.navigating && !composition.expanded
-        let result = composition.handle(key)
-        if !composition.expanded && composition.selection >= composition.pageSize {
+        // Only these two keys need a one-character lookup. Cursor moves,
+        // pasted numbers and deletions make the last keystroke unreliable.
+        let numericContext = !composition.isActive && composition.usePunctuation
+            && (key == .character(".") || key == .character(":"))
+        let precedingDigit = numericContext ? (interruptedNumber ? false : client?.followsDigit) : nil
+        switch key {
+        case .move, .backspace, .deleteForward, .cancel, .startOfSpelling, .endKey:
+            interruptedNumber = true
+        case .character: interruptedNumber = false
+        default: break
+        }
+        let result = composition.handle(key, precedingDigit: precedingDigit)
+        if !composition.expanded && composition.selection >= composition.pageSize
+            && composition.candidates.indices.contains(composition.selection) {
             return apply(composition.handle(.toggleExpansion))
         }
         return apply(result, confirmation: confirmation, inlineEdit: editing && key.isTypingKey)
@@ -155,6 +234,7 @@ let insertion = NSRange(location: NSNotFound, length: 0)
 
     func hide() {
         cadence = TypingCadence()
+        interruptedNumber = false
         level = nil
         panel.dismiss(for: self)
     }
@@ -184,9 +264,9 @@ let insertion = NSRange(location: NSNotFound, length: 0)
             }
         case .refresh:
             let display = composition.display
-            let marked = !composition.isWordCompletion && display.contains("v")
+            let marked = !composition.isWordCompletion && !composition.isLiteral && display.utf8.contains(UInt8(ascii: "v"))
                 && composition.candidates.first?.isSupplementary != true && engine.language == "zh-Hans"
-                ? display.replacingOccurrences(of: "v", with: "ü") : display
+                ? display.replacingOccurrences(of: "lv", with: "lü").replacingOccurrences(of: "nv", with: "nü") : display
             let caret = composition.markedCaret
             let textChanged = lastMarked != marked
             if textChanged || lastMarkedCaret != caret {

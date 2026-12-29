@@ -99,7 +99,8 @@ public final class EnglishEngine: ConversionEngine {
 extension EnglishEngine: CandidateMixing {
     public func mixing(input: String, primary: Conversion) -> Conversion {
         let count = input.utf8.count
-        guard count >= 2, count > 2 || primary.candidates.isEmpty,
+        guard count >= 2,
+              count > 2 || primary.candidates.isEmpty || primary.match == .stroke || primary.match == .literalPrefix,
               input.utf8.allSatisfy({ (97...122).contains($0) }) else { return primary }
 
         // The Shift path always offers the literal spelling. Here only
@@ -120,6 +121,12 @@ extension EnglishEngine: CandidateMixing {
         let protected: Int
         var additions: [String]
         switch primary.match {
+        case .stroke:
+            // An English word like "us" may also be a short stroke code.
+            // Preserve all the stroke choices and never guess from a prefix.
+            guard let exact else { return primary }
+            protected = exact == input ? 0 : 3
+            additions = [exact]
         case .preferred:
             // Learning a Chinese choice must not remove English altogether.
             guard let hit = exact ?? first else { return primary }
@@ -137,7 +144,8 @@ extension EnglishEngine: CandidateMixing {
             protected = 3
             additions = [hit]
             if exact != nil, let first { additions.append(first) }
-        case .fallback:
+        case .fallback, .literalPrefix:
+            if count == 2 && primary.match == .literalPrefix && exact == nil { return primary }
             if let hit = exact ?? first {
                 protected = 0
                 additions = [hit]

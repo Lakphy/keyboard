@@ -328,3 +328,14 @@ vscode	VSCode	900
 claude	Claude	1200
 gemini	Gemini	1300
 deepseek	DeepSeek	1200
+# Names of punctuation, operators and arrows
+bai fen hao	百分号	180
+qian fen hao	千分号	180
+jing hao	井号	180
+dui gou	对勾	180
+chu hao	除号	180
+you jian tou	右箭头	180
+zuo jian tou	左箭头	180
+shang jian tou	上箭头	180
+xia jian tou	下箭头	180
+jia jian hao	加减号	180

@@ -39,6 +39,12 @@ import KeyboardPreferences
                 self?.engine.catalog = catalog
             }
         }
+        if let url = Bundle.main.url(forResource: "strokes", withExtension: "tsv") {
+            Task { [weak self] in
+                let index = await Task.detached(priority: .utility) { try? StrokeIndex(url: url) }.value
+                self?.engine.strokes = index
+            }
+        }
         panel.animationsEnabled = !testMode
         preferences.onChange = { [weak self] in self?.reload() }
         preferences.clearLearning = { [weak self] in self?.learning.clear() }

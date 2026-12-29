@@ -1,6 +1,8 @@
 public enum InputKey: Equatable, Sendable {
     case character(Character), backspace, cancel, enter, space
-    case cycleTone, previousTone, shortenSegment, undoSelection, endOfSpelling
+    case keypadDecimal
+    case cycleTone, previousTone, shortenSegment, undoSelection, startOfSpelling, endOfSpelling
+    case deleteForward, deleteSyllable, endKey
     case structureShortcut, categorize(CandidateCategory), literal(String)
     case move(Int), page(Int), scrollTo(Int), toggleExpansion, select(Int), highlight(Int)
 }
@@ -69,6 +71,7 @@ public final class Composition {
             conversion = primary
         }
         display = prefix + conversion.markedText
+        if let pendingPeriod { display += " " + pendingPeriod }
         markedCaret = display.utf16.count
         if let editPoint {
             let spelling = conversion.markedText
@@ -85,32 +88,35 @@ public final class Composition {
         selection = 0
     }
 
-    /// Literal digits form phonetic boundaries. Keep the raw string intact so
-    /// Backspace and Return can reproduce exactly what was typed.
-    private func convertWithNumbers() -> Conversion {
+    /// Digits and periods inserted between syllables form phonetic boundaries.
+    /// Keep the raw string intact for Backspace and Return.
+    private func convertWithSeparators(_ raw: String) -> Conversion {
         var remaining = raw[...]
         var output: [String] = []
         var resolved = ""
         var consumed = 0
+        var afterNumber = selectedParts.last?.code.last?.isNumber == true
         while !remaining.isEmpty {
-            let code = remaining.prefix { !$0.isNumber }
+            let code = remaining.prefix { !$0.isSpellingSeparator }
             remaining.removeFirst(code.count)
-            let digits = remaining.prefix { $0.isNumber }
-            remaining.removeFirst(digits.count)
-            let words = consumed > 0 ? engine.convert(String(code), context: .afterNumber) : engine.convert(String(code))
+            let separators = remaining.prefix { $0.isSpellingSeparator }
+            remaining.removeFirst(separators.count)
+            let words = afterNumber
+                ? engine.convert(String(code), context: .afterNumber) : engine.convert(String(code))
             if !code.isEmpty { output.append(words.markedText) }
-            if !digits.isEmpty { output.append(String(digits)) }
+            if !separators.isEmpty { output.append(String(separators)) }
             if remaining.isEmpty {
                 let results = words.candidates.map { word in
-                    let suffix = word.consumed == code.count ? digits : ""
+                    let suffix = word.consumed == code.count ? separators : ""
                     return Candidate(resolved + word.text + suffix,
                                      consumed: consumed + word.consumed + suffix.count)
                 }
                 return Conversion(markedText: output.joined(separator: " "), candidates: results)
             }
             let best = words.candidates.first { $0.consumed == code.count }
-            resolved += (best?.text ?? String(code)) + digits
-            consumed += code.count + digits.count
+            resolved += (best?.text ?? String(code)) + separators
+            afterNumber = separators.last?.isNumber == true
+            consumed += code.count + separators.count
         }
         return Conversion(markedText: raw, candidates: [])
     }
@@ -129,6 +135,12 @@ public final class Composition {
     private var nextDoubleQuoteOpens = true
     private var nextSingleQuoteOpens = true
     private var afterDigit = false
+    // Keep the tentative full stop out of candidate spans and learning.
+    // A following letter instead extends the same marked range as plain text.
+    private var pendingPeriod: String?
+    private var literalStart: Int?
+    public var isLiteral: Bool { literalStart != nil }
+    public var hasPendingPeriod: Bool { pendingPeriod != nil }
 
     public init(engine: any ConversionEngine, pageSize: Int = 7, suggestions: (any CandidateMixing)? = nil) {
         self.suggestions = suggestions
@@ -138,6 +150,8 @@ public final class Composition {
     }
 
     @discardableResult public func reset() -> InputResult {
+        pendingPeriod = nil
+        literalStart = nil
         raw = ""
         selectedParts.removeAll(keepingCapacity: true)
         display = ""
@@ -167,7 +181,8 @@ public final class Composition {
         let conversion: Conversion
         if raw.isEmpty { conversion = Conversion(markedText: "", candidates: []) }
         else if isWordCompletion { conversion = engine.convert(raw) }
-        else if raw.contains(where: \.isNumber) { conversion = convertWithNumbers() }
+        else if raw.contains(where: \.isSpellingSeparator) { conversion = convertWithSeparators(raw) }
+        else if selectedParts.last?.code.last?.isNumber == true { conversion = engine.convert(raw, context: .afterNumber) }
         else if afterDeletion { conversion = engine.convert(raw, context: .afterDeletion) }
         else { conversion = engine.convert(raw) }
         unfiltered = conversion
@@ -185,7 +200,15 @@ public final class Composition {
 
     private func refine(tone: Int, category: CandidateCategory) -> Bool {
         guard let original = unfiltered, let engine = engine as? any CandidateRefining else { return false }
-        let refined = engine.refine(original, tone: tone, category: category)
+        var refined = engine.refine(original, tone: tone, category: category)
+        // A number separates readings. If the assembled sentence has the
+        // wrong first tone, offer the first reading on its own instead.
+        if tone != 0, refined.candidates.isEmpty, category == .frequency,
+           let boundary = raw.firstIndex(where: \.isNumber), boundary != raw.startIndex {
+            let head = engine.convert(String(raw[..<boundary]))
+            let matches = engine.refine(head, tone: tone, category: category)
+            refined = Conversion(markedText: refined.markedText, candidates: matches.candidates)
+        }
         // Keep the requested tone even when that tone has no candidates.
         // The next Tab continues from the visible mark instead of skipping it.
         if category == .frequency && refined.candidates.isEmpty && tone != 0
@@ -196,30 +219,34 @@ public final class Composition {
         return true
     }
 
-    private func shortenSegment() -> InputResult {
-        guard let source = unfiltered, !expanded, !raw.contains(where: \.isNumber) else { return .refresh }
+    private func previousBoundary() -> Int? {
+        guard let source = unfiltered else { return nil }
         let syllables = source.markedText.split(separator: " ")
-        guard syllables.joined().count == raw.count else { return .refresh }
+        guard syllables.joined().count == raw.count else { return nil }
         var length = 0
         let end = editPoint ?? raw.count
         for syllable in syllables {
             if length + syllable.count >= end { break }
             length += syllable.count
         }
-        return setSegment(end: length)
+        return length
     }
 
     private func setSegment(end: Int) -> InputResult {
         guard end > 0, end < raw.count else {
             return refresh(caret: end == 0 ? 0 : nil)
         }
-        let left = engine.convert(String(raw.prefix(end)), context: .afterDeletion)
+        let code = String(raw.prefix(end))
+        let left = code.contains(where: \.isSpellingSeparator)
+            ? convertWithSeparators(code) : engine.convert(code, context: .afterDeletion)
         // Preserve already recognized syllable boundaries. A stand-alone
         // prefix or suffix need not be in the lexicon (e.g. half a phrase).
         var spelling = unfiltered?.markedText ?? raw
         let split = spelling.firstIndexAfterCode(end)
         if split < spelling.endIndex, spelling[split] != " " {
-            let right = engine.convert(String(raw.dropFirst(end)))
+            let rest = String(raw.dropFirst(end))
+            let right = rest.contains(where: \.isSpellingSeparator)
+                ? convertWithSeparators(rest) : engine.convert(rest)
             let suffix = right.candidates.isEmpty ? String(spelling[split...]) : right.markedText
             spelling = left.markedText + " " + suffix
         }
@@ -242,7 +269,6 @@ public final class Composition {
         let previous = unfiltered?.markedText
         selectedParts.append((String(raw.prefix(count)), text, verbatim))
         raw.removeFirst(count)
-        expanded = false
         let result = refresh()
         if candidates.isEmpty, let previous {
             let start = previous.firstIndexAfterCode(count)
@@ -253,12 +279,16 @@ public final class Composition {
         return result
     }
 
-    private func confirmCandidate() -> InputResult {
+    private func restoreDefaultIfEmpty() {
         // Empty category pages still have a default candidate in the
         // frequency list. A genuinely unconvertible spelling stays literal.
         if candidates.isEmpty && category != .frequency {
             _ = refine(tone: tone, category: .frequency)
         }
+    }
+
+    private func confirmCandidate() -> InputResult {
+        restoreDefaultIfEmpty()
         return candidates.isEmpty ? endComposition() : choose(selection)
     }
 
@@ -273,15 +303,16 @@ public final class Composition {
         return endComposition()
     }
 
-    private func undoSelection() -> InputResult {
+    private func undoSelection(restoreCaret: Bool = false) -> InputResult {
         guard let last = selectedParts.popLast() else { return .refresh }
         raw = last.code + raw
-        return refresh()
+        return refresh(caret: restoreCaret ? last.code.count : nil)
     }
 
     private func finish(_ result: String) -> InputResult {
+        let text = pendingPeriod.map { result + $0 } ?? result
         reset()
-        return .commit(result)
+        return .commit(text)
     }
 
     /// Focus loss always preserves spelling, even when Return would choose a word.
@@ -292,20 +323,186 @@ public final class Composition {
     private func choose(_ index: Int) -> InputResult {
         guard candidates.indices.contains(index) else { return .refresh }
         let candidate = candidates[index]
+        if pendingPeriod != nil, candidate.consumed < raw.count {
+            pendingPeriod = nil
+            return finish(prefix + candidate.text + raw.dropFirst(candidate.consumed) + ".")
+        }
         if candidate.consumed < raw.count {
             return takePrefix(candidate.consumed, as: candidate.text, verbatim: false)
         }
         let final = prefix + candidate.text
         let input = original
-        if !candidate.isSupplementary, !input.contains(where: \.isNumber), !selectedParts.contains(where: \.verbatim) {
+        if !candidate.isSupplementary, !input.contains(where: \.isSpellingSeparator), !selectedParts.contains(where: \.verbatim) {
             engine.recordSelection(input: input, text: final)
         }
         return finish(final)
     }
 
-    public func handle(_ key: InputKey) -> InputResult {
-        let wasDigit = afterDigit
+    private func insertSpelling(_ c: Character) -> InputResult {
+        if let offset = editPoint, offset < raw.count {
+            raw.insert(c, at: raw.index(raw.startIndex, offsetBy: offset))
+            return refresh(caret: offset + 1)
+        }
+        raw.append(c)
+        return refresh()
+    }
+
+    private func markPeriod(_ text: String) -> InputResult {
+        if let offset = editPoint, offset < raw.count, let c = text.first {
+            guard original.count < 127 else { return appendLiteral(".") }
+            return insertSpelling(c)
+        }
+        if editPoint != nil || tone != 0 { _ = refresh() }
+        pendingPeriod = text
+        navigating = false
+        selection = 0
+        display += " " + text
+        markedCaret = display.utf16.count
+        return .refresh
+    }
+
+    // Literal ranges still belong to IMK. Passing editing keys through
+    // to the client can replace the entire marked range with a control byte.
+    private func showLiteral(caret: Int?) -> InputResult {
+        if raw.isEmpty {
+            literalStart = nil
+            return refresh()
+        }
+        if raw.utf8.count >= 512 { return endComposition() }
+        editPoint = caret
+        display = prefix + raw
+        markedCaret = caret.map { prefix.utf16.count + raw.prefix($0).utf16.count } ?? display.utf16.count
+        return .refresh
+    }
+
+    private func appendLiteral(_ text: String) -> InputResult {
+        if literalStart == nil {
+            literalStart = editPoint ?? raw.count
+            if pendingPeriod != nil { raw.append(".") }
+            pendingPeriod = nil
+            candidates = []
+            selection = 0
+            invalidateRows()
+            expanded = false
+            navigating = false
+            tone = 0
+            category = .frequency
+            unfiltered = nil
+        } else if let offset = editPoint, let start = literalStart, offset <= start {
+            literalStart = start + text.count
+        }
+        segmentEnd = nil
+        if let offset = editPoint, offset < raw.count {
+            raw.insert(contentsOf: text, at: raw.index(raw.startIndex, offsetBy: offset))
+            return showLiteral(caret: offset + text.count)
+        }
+        raw += text
+        return showLiteral(caret: nil)
+    }
+
+    // Moving across a dot disambiguates it as part of an address.
+    private func editAddress(_ key: InputKey) -> InputResult {
+        let end = editPoint ?? raw.count + (pendingPeriod == nil ? 0 : 1)
+        let start = raw.firstIndex { $0 == "。" || $0 == "." }.map { raw.distance(from: raw.startIndex, to: $0) } ?? raw.count
+        let previous = pendingPeriod != nil ? raw.count : previousBoundary() ?? 0
+        raw = String(raw.map { $0 == "。" ? "." : $0 })
+        _ = appendLiteral("")
+        literalStart = start
+        let offset: Int
+        switch key {
+        case .shortenSegment, .move(-1): offset = previous
+        case .move(1): offset = min(raw.count, end + 1)
+        case .startOfSpelling: offset = 0
+        default: offset = end
+        }
+        segmentEnd = offset > 0 && offset < raw.count ? offset : nil
+        return showLiteral(caret: offset == raw.count ? nil : offset)
+    }
+
+    private func editLiteral(_ key: InputKey, start: Int) -> InputResult {
+        let point = editPoint ?? raw.count
+        switch key {
+        case .character(let c):
+            if !c.isASCII || c.isLetter || c.isNumber || c == "'" || engine.spellingSymbol(c) != nil {
+                return appendLiteral(String(c))
+            }
+            return finish(prefix + raw + punctuation(c))
+        case .literal(let text): return appendLiteral(text)
+        case .keypadDecimal: return appendLiteral(".")
+        case .cancel: return reset()
+        case .deleteSyllable:
+            guard point > 0 else { return .refresh }
+            if point == raw.count { return reset() }
+            raw.removeFirst(point)
+            literalStart = max(0, start - point)
+            segmentEnd = nil
+            return showLiteral(caret: 0)
+        case .deleteForward, .backspace:
+            let index = point - (key == .backspace ? 1 : 0)
+            guard index >= 0 && index < raw.count else { return .refresh }
+            raw.remove(at: raw.index(raw.startIndex, offsetBy: index))
+            let caret = index == raw.count ? nil : index
+            segmentEnd = nil
+            if index == start || raw.isEmpty {
+                literalStart = nil
+                return refresh(afterDeletion: true, caret: caret)
+            }
+            if index < start { literalStart = start - 1 }
+            return showLiteral(caret: caret)
+        case .startOfSpelling, .move(-1), .shortenSegment:
+            segmentEnd = nil
+            return showLiteral(caret: 0)
+        case .move(1):
+            let offset = min(point + 1, raw.count)
+            segmentEnd = offset < raw.count ? offset : nil
+            return showLiteral(caret: segmentEnd)
+        case .endOfSpelling, .endKey:
+            segmentEnd = nil
+            return showLiteral(caret: nil)
+        case .enter where segmentEnd != nil:
+            segmentEnd = nil
+            return .refresh
+        case .space, .enter, .structureShortcut: return endComposition()
+        default: return .refresh
+        }
+    }
+
+    private func punctuation(_ c: Character) -> String {
+        guard usePunctuation, let symbol = engine.punctuation(c) else { return String(c) }
+        if symbol == "“" {
+            defer { nextDoubleQuoteOpens.toggle() }
+            return nextDoubleQuoteOpens ? symbol : "”"
+        }
+        if symbol == "‘" {
+            defer { nextSingleQuoteOpens.toggle() }
+            return nextSingleQuoteOpens ? symbol : "’"
+        }
+        return symbol
+    }
+
+    public func handle(_ key: InputKey, precedingDigit: Bool? = nil) -> InputResult {
+        let wasDigit = precedingDigit ?? afterDigit
         afterDigit = false
+        if let start = literalStart { return editLiteral(key, start: start) }
+        switch key {
+        case .shortenSegment, .startOfSpelling, .previousTone, .cycleTone, .move(1):
+            if (pendingPeriod != nil && key != .move(1)) || (editPoint != nil && raw.contains(where: { $0 == "." || $0 == "。" })) {
+                return editAddress(key)
+            }
+        default: break
+        }
+        if pendingPeriod != nil {
+            switch key {
+            case .backspace, .deleteSyllable:
+                pendingPeriod = nil
+                return refresh()
+            case .character(let c) where c.isLetter || c == "." || c == "'": return appendLiteral(String(c))
+            case .literal(let digit): return appendLiteral(digit)
+            case .keypadDecimal: return appendLiteral(".")
+            default: break
+            }
+        }
+        if key == .keypadDecimal { return isActive && !isWordCompletion ? markPeriod(".") : .pass }
         if case .character(let c) = key {
             if engine.accepts(c, after: raw) {
                 let input = original
@@ -313,38 +510,39 @@ public final class Composition {
                 // distinguish letters from separators and literal digits.
                 if input.utf8.count >= 64 {
                     let length = input.count
-                    if length >= 127 || (length >= 64 && input.lazy.filter({ $0 != "'" && !$0.isNumber }).prefix(64).count == 64) {
-                        return .refresh
+                    if length >= 127 || (c != "'" && length >= 64 && input.lazy.filter({ $0 != "'" && !$0.isSpellingSeparator }).prefix(64).count == 64) {
+                        return appendLiteral(String(c))
                     }
                 }
-                if let offset = editPoint, offset < raw.count {
-                    raw.insert(c, at: raw.index(raw.startIndex, offsetBy: offset))
-                    return refresh(caret: offset + 1)
-                }
-                raw.append(c)
-                return refresh()
+                return insertSpelling(c)
             }
             if isActive {
                 switch c {
                 case "1"..."9":
                     guard let digit = c.wholeNumberValue else { return .pass }
                     return digit <= currentRow.count ? choose(pageStart + digit - 1) : .refresh
-                case "=", "]": if !isWordCompletion { return handle(.page(1)) }
-                case "-", "[": if !isWordCompletion { return handle(.page(-1)) }
+                case "=", "]":
+                    if !isWordCompletion { return handle(.page(1)) }
+                case "[", "-":
+                    if !isWordCompletion && (c == "[" || expanded || navigating) {
+                        return handle(.page(-1))
+                    }
                 default: break
+                }
+                if let action = engine.spellingSymbol(c) {
+                    switch action {
+                    case .literal: return appendLiteral(String(c))
+                    case .period:
+                        if raw.last?.isNumber == true { return appendLiteral(".") }
+                        return markPeriod(usePunctuation ? engine.punctuation(c) ?? "." : ".")
+                    }
                 }
             }
             afterDigit = c.isNumber
-            if wasDigit && c == "." { return .pass }
-            var symbol = usePunctuation ? engine.punctuation(c) : nil
-            if symbol == "“" {
-                if !nextDoubleQuoteOpens { symbol = "”" }
-                nextDoubleQuoteOpens.toggle()
-            } else if symbol == "‘" {
-                if !nextSingleQuoteOpens { symbol = "’" }
-                nextSingleQuoteOpens.toggle()
-            }
+            if wasDigit && (c == "." || c == ":") && !isActive { return .pass }
+            let symbol = c == ":" && raw.last?.isNumber == true ? ":" : punctuation(c)
             if isActive {
+                restoreDefaultIfEmpty()
                 let tail: String
                 if candidates.indices.contains(selection) {
                     let selected = candidates[selection]
@@ -352,25 +550,36 @@ public final class Composition {
                 } else {
                     tail = raw
                 }
-                return finish(prefix + tail + (symbol ?? String(c)))
+                let period = pendingPeriod ?? ""
+                pendingPeriod = nil
+                return finish(prefix + tail + period + symbol)
             }
-            return symbol.map(InputResult.commit) ?? .pass
+            return symbol == String(c) ? .pass : .commit(symbol)
+        }
+        if case .literal(let text) = key {
+            guard text.count == 1, let c = text.first, c.isASCII && c.isNumber else { return .refresh }
+            guard original.count < 127, original.filter(\.isNumber).count < 32 else { return appendLiteral(text) }
+            return insertSpelling(c)
         }
         guard isActive else { return .pass }
         switch key {
-        case .literal(let text):
-            guard text.count == 1, let c = text.first, c.isASCII && c.isNumber,
-                  original.count < 127, original.filter(\.isNumber).count < 32 else { return .refresh }
-            raw.append(c)
-            return refresh()
-        case .shortenSegment: return shortenSegment()
+        case .shortenSegment:
+            guard let end = previousBoundary() else { return .refresh }
+            return setSegment(end: end)
         case .structureShortcut:
             if refine(tone: tone, category: .structure) { expanded = true }
         case .undoSelection: return undoSelection()
+        case .startOfSpelling:
+            if selectedParts.isEmpty || editPoint != nil { return refresh(caret: 0) }
         case .endOfSpelling:
+            if editPoint == nil { markedCaret = display.utf16.count }
+        case .endKey:
             if editPoint != nil { return refresh() }
+            if !selectedParts.isEmpty { return .refresh }
             markedCaret = display.utf16.count
         case .cycleTone, .previousTone:
+            if unfiltered?.match == .stroke { return .refresh }
+            if candidates.first?.isSupplementary == true && !expanded { return .refresh }
             let step = key == .previousTone ? -1 : 1
             for offset in 1...5 {
                 if refine(tone: (tone + step * offset + 5) % 5, category: .frequency) { break }
@@ -382,10 +591,23 @@ public final class Composition {
             }
         case .cancel: return reset()
         case .enter: return pressReturn()
+        case .deleteForward:
+            guard let offset = editPoint, offset < raw.count else { return .refresh }
+            raw.remove(at: raw.index(raw.startIndex, offsetBy: offset))
+            return refresh(afterDeletion: true, caret: offset)
+        case .deleteSyllable:
+            if raw.isEmpty { return undoSelection() }
+            guard let start = previousBoundary() else { return .refresh }
+            let end = editPoint ?? raw.count
+            if end == 0 { return undoSelection(restoreCaret: true) }
+            if start == 0 && editPoint == nil { return reset() }
+            guard end > start else { return .refresh }
+            raw.removeSubrange(raw.index(raw.startIndex, offsetBy: start)..<raw.index(raw.startIndex, offsetBy: end))
+            return refresh(afterDeletion: true, caret: editPoint == nil ? nil : start)
         case .backspace:
             if raw.isEmpty { return undoSelection() }
             if let offset = editPoint {
-                guard offset > 0 else { return .refresh }
+                guard offset > 0 else { return undoSelection(restoreCaret: true) }
                 raw.remove(at: raw.index(raw.startIndex, offsetBy: offset - 1))
                 return refresh(afterDeletion: true, caret: offset - 1)
             }
@@ -393,7 +615,7 @@ public final class Composition {
             return refresh(afterDeletion: true)
         case .space: return confirmCandidate()
         case .move(let delta):
-            if let editPoint, !expanded, !navigating, delta == 1 {
+            if let editPoint, !navigating, delta == 1 {
                 return setSegment(end: min(raw.count, editPoint + 1))
             }
             navigating = true
@@ -431,10 +653,14 @@ public final class Composition {
                 selection = index
                 navigating = true
             }
-        case .character: break
+        case .character, .keypadDecimal, .literal: break
         }
         return .refresh
     }
+}
+
+private extension Character {
+    var isSpellingSeparator: Bool { isNumber || self == "." || self == "。" }
 }
 
 private extension String {

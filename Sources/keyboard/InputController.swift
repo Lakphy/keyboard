@@ -27,7 +27,8 @@ final class KeyboardInputController: IMKInputController, TextClient {
         MainActor.assumeIsolated {
             session?.commitRaw()
             session?.hide()
-            session = nil
+            // IMK may briefly deactivate the same client after a commit.
+            // Preserve its quote pairing until inputControllerWillClose.
         }
         super.deactivateServer(sender)
     }
@@ -48,10 +49,18 @@ final class KeyboardInputController: IMKInputController, TextClient {
         nonisolated(unsafe) var result: NSMenu?
         MainActor.assumeIsolated {
             let menu = NSMenu()
+            let punctuation = menu.addItem(withTitle: "使用半角标点符号", action: #selector(togglePunctuation(_:)), keyEquivalent: "h")
+            punctuation.keyEquivalentModifierMask = [.option, .shift]
+            punctuation.state = Runtime.shared.preferences.chinesePunctuation ? .off : .on
+            menu.addItem(.separator())
             menu.addItem(withTitle: "keyboard 设置…", action: #selector(openSettings(_:)), keyEquivalent: "")
             result = menu
         }
         return result
+    }
+
+    @objc private func togglePunctuation(_ sender: Any?) {
+        MainActor.assumeIsolated { Runtime.shared.preferences.chinesePunctuation.toggle() }
     }
 
     @objc private func openSettings(_ sender: Any?) {
@@ -68,6 +77,15 @@ final class KeyboardInputController: IMKInputController, TextClient {
     }
 
     @MainActor var clientLevel: Int { Int(client()?.windowLevel() ?? 0) }
+    @MainActor var followsDigit: Bool? {
+        guard let input = client() else { return nil }
+        let offset = input.selectedRange().location
+        guard offset != NSNotFound else { return nil }
+        guard offset > 0 else { return false }
+        let range = NSRange(location: offset - 1, length: 1)
+        return input.attributedSubstring(from: range)?.string.last?.isDecimalDigit
+    }
+
     @MainActor var caretRect: NSRect {
         guard let client = client() else { return .zero }
         var rect = NSRect.zero

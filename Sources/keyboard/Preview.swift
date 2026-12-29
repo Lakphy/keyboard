@@ -28,6 +28,11 @@ import KeyboardCore
     }
     func insert(_ text: String) { insertText(text, replacementRange: insertion) }
     var clientLevel: Int { window?.level.rawValue ?? 0 }
+    var followsDigit: Bool? {
+        let offset = selectedRange().location
+        guard offset > 0, offset <= string.utf16.count else { return false }
+        return (string as NSString).substring(with: NSRange(location: offset - 1, length: 1)).last?.isDecimalDigit
+    }
     var caretRect: NSRect {
         let range = hasMarkedText() ? markedRange() : selectedRange()
         return firstRect(forCharacterRange: NSRange(location: range.location, length: 0), actualRange: nil)

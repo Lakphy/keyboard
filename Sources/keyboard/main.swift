@@ -120,6 +120,14 @@ import KeyboardPinyin
             check(editor.string == expected && !editor.hasMarkedText())
         }
         print("小写中英混排、数字选词、拼音首选与英文空格确认通过")
+        check(Runtime.shared.engine.strokes != nil)
+        for input in ["unnzzsh", "unxzzsh"] {
+            editor.string = ""
+            editor.sample(input)
+            check(editor.session.send(.space))
+            check(editor.string == "字" && !editor.hasMarkedText())
+        }
+        print("离线笔画输入、通配与空格选词通过")
     }
 
     private func createMenus() {

@@ -27,8 +27,27 @@ struct PinyinTests {
         #expect(result.candidates.contains(Candidate("西", consumed: 3)))
         #expect(engine.convert("xi'").markedText == "xi'")
         #expect(!engine.accepts("'", after: ""))
-        #expect(!engine.accepts("'", after: "xi'"))
+        #expect(engine.accepts("'", after: "xi'"))
         #expect(engine.accepts("'", after: "xi"))
+    }
+
+    @Test func repeatedApostrophesKeepTheirOffsetsAndActAsOneBoundary() {
+        let session = Composition(engine: engine)
+        session.type("xi''an")
+        #expect(session.display == "xi'' an")
+        #expect(session.candidates.first == Candidate("西安", consumed: 6))
+        #expect(session.candidates.contains(Candidate("西", consumed: 4)))
+        #expect(!session.candidates.contains { $0.text == "先" })
+        #expect(session.handle(.enter) == .commit("xi''an"))
+        session.type("nihao''")
+        #expect(session.display == "ni hao''")
+        #expect(session.handle(.space) == .commit("你好"))
+        session.type("nihao''")
+        #expect(session.handle(.enter) == .commit("nihao''"))
+        session.type("nihao'")
+        #expect(session.handle(.character(",")) == .commit("你好，"))
+        #expect(engine.convert("''an").candidates.isEmpty)
+        #expect(engine.convert("a" + String(repeating: "'", count: 127)).candidates.isEmpty)
     }
 
     @Test(arguments: [
@@ -140,6 +159,8 @@ struct PinyinTests {
         let session = Composition(engine: engine)
         session.type(longest)
         #expect(session.handle(.character("a")) == .refresh)
+        #expect(session.candidates.isEmpty && session.display == longest + "a")
+        #expect(session.handle(.backspace) == .refresh)
         #expect(session.raw == longest)
         #expect(session.handle(.space) == .commit("最长"))
     }

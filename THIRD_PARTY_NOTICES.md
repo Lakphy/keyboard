@@ -14,6 +14,17 @@ keyboard 的内置拼音词库、汉字数据及二进制索引由下列开放�
 
 如需重建 `Data/characters.tsv`，请在生成拼音词库后执行 `python3 Tools/Lexicon/characters.py`。该脚本核对固定版本数据的 SHA-256，仅收录词库用字。各列依次为汉字、康熙部首编号、总笔画、首读音声调、IDS、英文逗号分隔的带调拼音。声调 0 表示轻声或未标调。第五列在无可用拆分结构时留空。第六列以 Unihan 的 `kMandarin` 为先，补入 `kTGHZ2013` 和 `kXHC1983` 中的普通话读音，保留顺序并去重。
 
+## 笔画输入数据
+
+`Data/strokes.tsv` 由 Conway 手工整理的 [Conway Stroke Data](https://github.com/stroke-input/stroke-input-data/tree/9cc6aab87b41a7ffe81734520f2ae01a0fc898dc) 生成。
+
+- [sequence-characters.txt](https://github.com/stroke-input/stroke-input-data/blob/9cc6aab87b41a7ffe81734520f2ae01a0fc898dc/sequence-characters.txt) 由 Conway（@yawnoc）提供。Copyright 2021–2026 Conway. 原始笔顺数据和本项目改编后的笔顺数据均按 [Creative Commons 署名 4.0 国际许可协议（CC BY 4.0）](https://creativecommons.org/licenses/by/4.0/) 提供，不附加项目代码的使用限制。
+- [characters-traditional.txt](https://github.com/stroke-input/stroke-input-data/blob/9cc6aab87b41a7ffe81734520f2ae01a0fc898dc/characters-traditional.txt) 由 Conway 按 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) 提供，用于同频字排序。
+
+keyboard 将每组候选拆成单字，按 `Data/characters.tsv` 过滤，去除重复的编码和单字组合，保留同字异码。数字 1 至 5 依次表示横、竖、撇、点或捺、折。按 `Data/pinyin.tsv` 中单字的最高权重降序排列，无单字词条的权重记为零。同权重时优先排列未标为繁体专用的字。
+
+执行 `python3 Tools/Lexicon/strokes.py` 可从上述固定版本重建笔顺数据。离线重建时，执行 `python3 Tools/Lexicon/strokes.py 源文件目录`，该目录须含上述两个原始文本文件。两种方式均校验 SHA-256。日常构建和输入直接使用随附的笔顺数据。
+
 ## 英文词表和系统资源
 
 `Data/english.txt` 是项目维护的英文常用词和技术名称列表。可选的系统词典 `/usr/share/dict/words` 由输入法在运行时读取，仓库与应用包不包含该词典。输入菜单符号由构建脚本从本机系统获取，项目自己的应用图标源文件独立保存在 `Packaging/keyboard.icon/`。

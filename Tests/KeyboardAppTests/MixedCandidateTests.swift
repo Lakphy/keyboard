@@ -52,6 +52,16 @@ struct MixedCandidateTests {
         }
     }
 
+    @Test func fallbackWithALiteralInitialCannotDisplaceAnExactEnglishWord() {
+        let engine = EnglishEngine(vocabulary: "in is it if image")
+        for word in ["in", "is", "it", "if", "im"] {
+            let primary = Conversion(markedText: "i " + word.suffix(1),
+                                     candidates: [Candidate("i你", consumed: 2)], match: .literalPrefix)
+            let mixed = engine.mixing(input: word, primary: primary)
+            #expect(mixed.candidates.first?.text == (word == "im" ? "i你" : word))
+        }
+    }
+
     @Test func aSharedBrandNameKeepsItsPositionWithoutTrainingPinyin() {
         let engine = EnglishEngine(vocabulary: "Swift SwiftUI")
         let swift = Conversion(markedText: "swift", candidates: [Candidate("Swift", consumed: 5)], match: .full)

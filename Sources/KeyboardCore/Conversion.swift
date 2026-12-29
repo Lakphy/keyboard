@@ -15,7 +15,7 @@ public struct Candidate: Equatable, Sendable {
 public struct Conversion: Sendable {
     /// Evidence about the leading reading, before another language is mixed in.
     public enum Match: Sendable {
-        case preferred, full, abbreviated, partial, fallback
+        case preferred, full, abbreviated, partial, fallback, literalPrefix, stroke
     }
     public let match: Match
     public let markedText: String
@@ -36,6 +36,9 @@ public protocol CandidateMixing: AnyObject {
 /// do not use these hints continue to implement only convert(_:).
 public enum ConversionContext: Sendable { case afterNumber, afterDeletion }
 
+/// Some punctuation is ambiguous until the next key (e.g. a domain name).
+public enum SpellingSymbol: Sendable { case period, literal }
+
 public protocol ConversionEngine: AnyObject {
     var language: String { get }
     var isWordCompletion: Bool { get }
@@ -44,6 +47,7 @@ public protocol ConversionEngine: AnyObject {
     func convert(_ input: String, context: ConversionContext) -> Conversion
     func recordSelection(input: String, text: String)
     func punctuation(_ character: Character) -> String?
+    func spellingSymbol(_ character: Character) -> SpellingSymbol?
 }
 
 public extension ConversionEngine {
@@ -51,6 +55,7 @@ public extension ConversionEngine {
     func convert(_ input: String, context: ConversionContext) -> Conversion { convert(input) }
     func recordSelection(input: String, text: String) {}
     func punctuation(_ character: Character) -> String? { nil }
+    func spellingSymbol(_ character: Character) -> SpellingSymbol? { nil }
 }
 
 /// Candidate ordering is shared by keyboard commands and the expanded panel.

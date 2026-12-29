@@ -255,7 +255,8 @@ public struct CharacterCatalog: Sendable {
         var boundaries: [(key: String, consumed: Int)] = []
         var key = ""
         var consumed = 0
-        for c in spelling {
+        let lookup = PinyinSpelling.lookupKey(Array(spelling.utf8))
+        for c in String(decoding: lookup, as: UTF8.self) {
             if c == " " || c == "'" {
                 if c == "'" { consumed += 1 }
                 if !key.isEmpty { boundaries.append((key, consumed)) }
@@ -328,7 +329,9 @@ public struct CharacterCatalog: Sendable {
 
     public func filtered(_ words: [Candidate], tone: Int, spelling: String = "") -> [Candidate] {
         guard (1...4).contains(tone) else { return words }
-        let syllable = String(spelling.prefix { $0 != " " && $0 != "'" }).replacingOccurrences(of: "ü", with: "v")
+        guard PinyinSpelling.allowsTone(spelling) else { return [] }
+        var syllable = String(spelling.prefix { $0 != " " && $0 != "'" }).replacingOccurrences(of: "ü", with: "v")
+        if syllable == "lue" { syllable = "lve" }
         return words.filter { word in
             guard let first = word.text.unicodeScalars.first(where: { $0.properties.isIdeographic }),
                   let entry = entries[first] else { return false }
@@ -345,7 +348,7 @@ public struct CharacterCatalog: Sendable {
     /// Mark the first unconfirmed syllable, leaving subsequent syllables alone.
     /// Prefer a/e/o over a medial; iu and ui carry the tone on the last vowel.
     public func markedText(_ display: String, tone: Int) -> String {
-        guard (1...4).contains(tone) else { return display }
+        guard (1...4).contains(tone), PinyinSpelling.allowsTone(display) else { return display }
         var letters = Array(display)
         func isVowel(_ letter: Character) -> Bool { "aeiouüvAEIOUÜV".contains(letter) }
         let syllable = letters.prefix { ($0.isASCII && $0.isLetter) || $0 == "ü" || $0 == "Ü" }

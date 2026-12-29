@@ -26,7 +26,7 @@ app: compile $(BUILD)/KeyboardMenu.tiff | $(BUILD)
 	xcrun actool --compile "$(abspath $(RES))" --platform macosx --minimum-deployment-target 27.0 \
 		--target-device mac --app-icon keyboard --output-partial-info-plist "$(abspath $(BUILD))/icons.plist" \
 		"$(abspath Packaging/keyboard.icon)"
-	cp Data/characters.tsv Data/english.txt $(BUILD)/pinyin.kbd $(BUILD)/KeyboardMenu.tiff THIRD_PARTY_NOTICES.md "$(RES)/"
+	cp Data/characters.tsv Data/strokes.tsv Data/english.txt $(BUILD)/pinyin.kbd $(BUILD)/KeyboardMenu.tiff THIRD_PARTY_NOTICES.md "$(RES)/"
 	plutil -lint "$(APP)/Contents/Info.plist"
 	codesign --force --sign - "$(APP)"
 	codesign --verify --strict --verbose=2 "$(APP)"

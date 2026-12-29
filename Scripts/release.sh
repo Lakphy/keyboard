@@ -27,7 +27,7 @@ if [[ $build == yes ]]; then make verify; fi
 src=build/keyboard.app
 codesign --verify --strict "$src"
 cmp Packaging/Info.plist "$src/Contents/Info.plist" || fail 'Rebuild after changing Info.plist'
-for resource in Data/english.txt Data/characters.tsv build/pinyin.kbd THIRD_PARTY_NOTICES.md; do
+for resource in Data/english.txt Data/characters.tsv Data/strokes.tsv build/pinyin.kbd THIRD_PARTY_NOTICES.md; do
     cmp "$resource" "$src/Contents/Resources/${resource##*/}" || fail 'Stale bundle resources'
 done
 
