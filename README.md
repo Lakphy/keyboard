@@ -1,0 +1,47 @@
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="Docs/Icons/app-dark.png">
+    <img src="Docs/Icons/app.png" width="88" height="88" alt="">
+  </picture>
+  <h1>keyboard</h1>
+  <p>一款在 Mac 上离线运行的简体拼音输入法</p>
+  <p>macOS 27 · Swift · InputMethodKit · SwiftUI</p>
+  <p><a href="README.en.md">English</a> · <a href="Docs/Usage.md">按键与词库</a> · <a href="Docs/Development.md">构建与测试</a> · <a href="THIRD_PARTY_NOTICES.md">数据来源</a></p>
+</div>
+
+<p align="center">
+  <img src="Docs/Glass/highlight.png" width="49%" alt="浅色候选窗，输入 shi，按词频查看候选字和表情">
+  <img src="Docs/Glass/highlight-dark.png" width="49%" alt="深色候选窗，输入 nihao，第一项为你好">
+</p>
+
+**keyboard** 把拼音、英文补全和自定义短语放在同一个候选窗里。输入 `hel` 时，按 **2** 选「荷兰」，按 **4** 补全 `hello`。继续打完 `hello`，空格直接确认英文。打 `women` 时，空格仍然得到「我们」。
+
+<p align="center">
+  <img src="Docs/English/mixed.png" width="49%" alt="hel 的前三项是合理、荷兰、河流，第四项为 hello">
+  <img src="Docs/English/mixed-english.png" width="49%" alt="输入 hello 后英文升到第一项">
+</p>
+
+## 输入与选词
+
+- **拼音**　支持全拼、简拼、混拼和整句输入。按 ← 缩短待选范围，可以先选一部分，再继续修改剩下的拼音。
+- **中英混排**　小写输入根据拼音匹配程度安排英文位置。用 Shift 加字母可直接进入英文补全，确认后自动回到拼音。[查看混排规则和实测](Docs/English/mixed.md)
+- **候选窗**　按 ↓ 展开，按 Tab 切换词频、部首、笔画、表情和拆字。Liquid Glass 高亮跟随选词移动，连续打字时直接更新。支持向上展开、减少动态效果和降低透明度。
+- **个人词库**　从「keyboard 设置… → 用户词库」添加常用词、姓名和短语，或导入带拼音的 TSV、Rime 词条。[词表示例](Examples/phrases.tsv)
+
+## 隐私
+
+拼音转换和英文补全在本机完成。输入服务不联网查词，不读取剪贴板，也不安装全局按键监听器。
+
+选词学习默认关闭。开启后，个人词库和学习记录仍分别保存在 `~/Library/Application Support/keyboard/` 下。清除学习记录会保留手动添加的词条。[查看数据文件与清除方式](Docs/Usage.md#用户词库)
+
+## 项目状态
+
+当前版本 **0.9.2**，目标系统为 **macOS 27**。已在 Apple Silicon 上验证。仓库包括 Swift 源码、离线词表、[分层应用图标](Packaging/keyboard.icon)和回归测试。当前构建仅使用本机临时签名，未提供经过 Developer ID 签名和公证的安装包。
+
+[构建与测试](Docs/Development.md) 说明如何预览、验证、安装和移除输入源。预览无需注册系统输入源。项目仍在开发中，暂未提供双拼和竖排候选。
+
+## 权利说明
+
+© Lakphy。项目原创代码、设计和文档公开供查阅，保留所有权利，未授予开源许可。GitHub 平台上的查看和 Fork 遵循 [GitHub 服务条款](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)。除适用法律、平台条款或另行授权允许的范围外，未授权复制、修改或再分发。
+
+第三方词库和字符数据各自适用其原有许可，详见[第三方声明](THIRD_PARTY_NOTICES.md)。

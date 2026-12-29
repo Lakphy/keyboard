@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.png binary
+*.tsv text eol=lf
+Data/pinyin.tsv linguist-generated=true
+Data/characters.tsv linguist-generated=true

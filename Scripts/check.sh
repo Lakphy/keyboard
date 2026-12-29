@@ -1,0 +1,36 @@
+#!/bin/sh
+# IMK also reads the connection name from the signed main bundle. Isolate the
+# test copy so the installed input method can keep serving the user's apps.
+set -eu
+cd "$(dirname "$0")/.."
+work=$(mktemp -d "$PWD/build/check.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+app="$work/keyboard.app"
+/usr/bin/ditto build/keyboard.app "$app"
+info="$app/Contents/Info.plist"
+res="$app/Contents/Resources"
+for key in CFBundleIconFile CFBundleIconName; do
+    test "$(plutil -extract "$key" raw -o - "$info")" = "$(plutil -extract "$key" raw -o - build/icons.plist)"
+done
+test -s "$res/Assets.car"
+test -s "$res/$(plutil -extract CFBundleIconFile raw -o - "$info").icns"
+menu="$(plutil -extract tsInputMethodIconFileKey raw -o - "$info")"
+test -s "$res/$menu"
+test "$(plutil -extract TISIconIsTemplate raw -o - "$info")" = true
+mode=":ComponentInputModeDict:tsInputModeListKey:org.lakphy.inputmethod.keyboard.Pinyin"
+for key in tsInputModeMenuIconFileKey tsInputModePaletteIconFileKey; do
+    test "$(/usr/libexec/PlistBuddy -c "Print $mode:$key" "$info")" = "$menu"
+done
+echo "应用图标、输入源菜单和选取面板图标资源通过"
+id="org.lakphy.inputmethod.keyboard.check$$"
+sed -i '' "s/org\.lakphy\.inputmethod\.keyboard/$id/g" "$app/Contents/Info.plist"
+/usr/bin/codesign --force --sign - "$app"
+if ! "$app/Contents/MacOS/keyboard" --check >"$work/output.log" 2>&1; then
+    cat "$work/output.log"
+    exit 1
+fi
+cat "$work/output.log"
+if grep -Eiq 'could not register|Failed.*register NSConnection' "$work/output.log"; then
+    exit 1
+fi
+grep -q '48 轮跨帧测试通过' "$work/output.log"

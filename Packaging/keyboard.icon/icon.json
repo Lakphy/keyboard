@@ -1,0 +1,80 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.08,0.694,1.000,1.000",
+      "srgb:0.05,0.266,0.969,1.000"
+    ]
+  },
+  "groups": [
+    {
+      "name": "Keycaps",
+      "layers": [
+        {
+          "image-name": "Keycaps.svg",
+          "name": "Keycaps",
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "srgb:1.000,1.000,1.000,1.000",
+                  "srgb:0.790,0.900,1.000,1.000"
+                ]
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.920,0.977,1.000,1.000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": false,
+        "value": 0.26
+      }
+    },
+    {
+      "name": "Enclosure",
+      "layers": [
+        {
+          "image-name": "Enclosure.svg",
+          "name": "Enclosure",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.025,0.267,0.786,1.000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.105,0.402,0.899,1.000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.55
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.62
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

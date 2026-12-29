@@ -1,0 +1,46 @@
+# SwiftPM, Xcode and local builds
+.build/
+.swiftpm/
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.xcarchive
+*.dSYM/
+*.app/
+*.kbd
+.DS_Store
+__pycache__/
+*.py[cod]
+
+# Local configuration, signing keys and input history
+.env
+.env.*
+*.p12
+*.p8
+*.key
+*.pem
+*.mobileprovision
+*.provisionprofile
+preferences.json
+learned.json
+phrases.json
+*.ips
+*.crash
+*.log
+
+# Local development archive, recordings and interactive test harnesses
+/README.local.md
+/Docs/Comparison*/
+/Docs/Keys/
+/Docs/Motion/
+/Docs/Performance/
+/Docs/Studio/
+/Docs/Glass/*
+!/Docs/Glass/highlight.png
+!/Docs/Glass/highlight-dark.png
+/Tools/Comparison/
+/Tools/Keys/
+/Tools/Motion/
+/Tools/Performance/
+/Tests/Regression/pixels.py

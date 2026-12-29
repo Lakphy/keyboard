@@ -1,0 +1,547 @@
+import AppKit
+import SwiftUI
+import QuartzCore
+import KeyboardCore
+import KeyboardPinyin
+
+private struct ClosingGrid {
+    let layout: CandidateLayout
+    let first: Int
+}
+
+// A snapshot owns the rendered cells through the next SwiftUI transaction.
+// An old button can never index into a later composition.
+private struct CandidateStrip: View {
+    let layout: CandidateLayout
+    var selection: Int
+    var row: Int
+    let first: Int
+    let action: (InputKey) -> Void
+    let enabled: Bool
+    let change: StripUpdate
+    let enter: Bool
+    let lifetime: UInt64
+    let anchor: UnitPoint
+    var exit: StripExit = .immediate
+    let previousFocus: CGRect?
+    let animatesSpacing: Bool
+    let outgoing: ClosingGrid?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered: Int?
+    @State private var hoveringChevron = false
+    private var moving: Bool { enabled && !reduceMotion }
+    private var navigating: Bool { moving && change == .interaction }
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayScale) private var scale
+    private var pixel: CGFloat { 1 / max(1, scale) }
+    private var rule: Color { .primary.opacity(contrast == .increased ? 0.32 : 0.077) }
+    var body: some View {
+        // A flexible glass surface follows the window's current bounds.
+        // Text remains at full size and fixed row heights throughout.
+        Color.clear
+            .overlay(alignment: .topLeading) {
+                content
+                    .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
+                    .overlay(alignment: .topLeading) {
+                        if let outgoing {
+                            let previous = outgoing.layout
+                            VStack(spacing: 0) {
+                                // Freeze grid labels and dividers in their original slots
+                                // until the shrinking glass edge covers them.
+                                VStack(spacing: 0) {
+                                    ForEach(previous.rows.dropFirst(outgoing.first + 1).prefix(4)) { line in
+                                        candidateRow(line, layout: previous, firstVisible: outgoing.first, closing: true)
+                                    }
+                                }
+                                .frame(height: CandidateLayout.gridHeight - CandidateLayout.height, alignment: .topLeading)
+                                .padding(.leading, previous.rowInset)
+                                .padding(.trailing, previous.rowTrailing)
+                                if previous.showsCategories {
+                                    CategoryBar(selection: previous.category, width: previous.size.width, moving: false) { _ in }
+                                }
+                            }
+                            .frame(width: previous.size.width)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .offset(y: previous.rowInset + CandidateLayout.height)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+            }
+            .modifier(CandidateGlass())
+            .modifier(StripPresence(anchor: anchor, enter: enter, exit: exit))
+            .id(lifetime)
+            .onChange(of: layout.category) { hovered = nil }
+            .onChange(of: lifetime) { hovered = nil; hoveringChevron = false }
+            .environment(\.locale, Locale(identifier: "zh-Hans"))
+    }
+
+    private var content: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                rows
+                    // Keep the moving highlight in the same coordinate space
+                    // as its text when the outer inset changes on expansion.
+                    .geometryGroup()
+                    .padding(.leading, layout.rowInset)
+                    .padding(.trailing, layout.expanded && !layout.more ? layout.rowInset : 0)
+                if layout.expanded && layout.more {
+                    scrollIndicator
+                } else if !layout.expanded && layout.more {
+                    Color.clear.frame(width: 1)
+                    Button { action(.toggleExpansion) } label: {
+                        Image(systemName: anchor.y == 1 ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.primary.opacity(contrast == .increased ? 0.8 : 0.54))
+                            .offset(x: -0.5, y: hoveringChevron && moving ? (anchor.y == 1 ? -1.25 : 1.25) : 0)
+                            .frame(width: 27, height: 26)
+                            .background {
+                                Circle().fill(.primary.opacity(hoveringChevron ? 0.13 : 0.055)).padding(2)
+                            }
+                            .animation(moving ? .smooth(duration: 0.14) : nil, value: hoveringChevron)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hoveringChevron = $0 }
+                    .accessibilityLabel("展开候选字")
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: layout.expanded ? CandidateLayout.gridHeight : CandidateLayout.height)
+            .padding(.top, layout.rowInset)
+            .overlay {
+                if layout.rows.isEmpty {
+                    Text("无候选字").font(.system(size: 16)).foregroundStyle(.secondary)
+                        .fixedSize().offset(x: -0.5, y: 2.5)
+                }
+            }
+            if layout.expanded && layout.showsCategories {
+                CategoryBar(selection: layout.category, width: layout.size.width, moving: navigating) {
+                    action(.categorize($0))
+                }
+            }
+        }
+    }
+
+    private var rows: some View {
+        let lines = GridMotion.rows(in: layout, first: first)
+        let scroll = GridMotion(category: layout.category, first: first, expanded: layout.expanded, enabled: navigating)
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(lines) { line in
+                let visible = (first..<(first + 5)).contains(line.id)
+                candidateRow(line, layout: layout, firstVisible: first)
+                    .allowsHitTesting(visible)
+                    .accessibilityHidden(!visible)
+            }
+        }
+        .modifier(scroll)
+        // The lens lives in the viewport, independent of the scrolling document.
+        // At the fifth row it holds still while both inks advance underneath.
+        .overlay(alignment: .topLeading) {
+            if let rect = layout.focusFrame(selection: selection, row: row, start: first) {
+                CandidateHighlight(target: rect, previous: previousFocus,
+                                   animated: moving && exit == .immediate,
+                                   spacing: animatesSpacing) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(lines) { line in
+                            if abs(line.id - row) <= 2 {
+                                HStack(spacing: 0) {
+                                    if layout.grouped { Color.clear.frame(width: 28) }
+                                    // A reversal can cross the entire row. During rapid
+                                    // typing, only the selected word needs white ink.
+                                    let count = layout.expanded || previousFocus != nil ? line.cells.count : selection + 1
+                                    ForEach(line.cells.prefix(count)) { cell in
+                                        label(cell, active: line.id == row, light: true)
+                                            .animation(spacing(for: line), value: layout.expanded)
+                                    }
+                                }
+                                .frame(height: CandidateLayout.height)
+                            } else {
+                                Color.clear.frame(height: CandidateLayout.height)
+                            }
+                        }
+                    }
+                    .modifier(scroll)
+                }
+                .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func spacing(for line: CandidateLayout.Row) -> Animation? {
+        animatesSpacing && moving && line.id == 0
+            ? .timingCurve(0.18, 0.68, 0.28, 1, duration: 0.18) : nil
+    }
+
+    private func candidateRow(_ line: CandidateLayout.Row, layout: CandidateLayout, firstVisible: Int,
+                              closing: Bool = false) -> some View {
+        HStack(spacing: 0) {
+            if layout.grouped {
+                Text(line.group ?? "").font(.system(size: 12)).foregroundStyle(.secondary)
+                    .frame(width: 28, height: CandidateLayout.height)
+                    .overlay(alignment: .trailing) { Rectangle().fill(rule).frame(width: pixel) }
+            }
+            ForEach(line.cells) { cell in
+                if closing {
+                    label(cell, active: false, light: false)
+                } else {
+                    item(cell, active: line.id == row)
+                        .animation(spacing(for: line), value: layout.expanded)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(height: CandidateLayout.height)
+        .overlay(alignment: .bottom) {
+            if layout.expanded, line.id >= firstVisible, line.id < min(firstVisible + 4, layout.rows.count - 1) {
+                // In a group the label spans several rows, without internal rules.
+                let endsGroup = layout.rows.indices.contains(line.id + 1) && layout.rows[line.id + 1].group != nil
+                Rectangle().fill(rule).frame(height: pixel)
+                    .padding(.leading, layout.grouped && !endsGroup ? 28 : CandidateLayout.margin)
+                    .padding(.trailing, layout.more ? 0 : CandidateLayout.margin)
+            }
+        }
+    }
+
+    private var scrollIndicator: some View {
+        GeometryReader { proxy in
+            let total = layout.rows.count
+            if total > 5 {
+                let travel = proxy.size.height
+                let thumb = max(20, travel * 5 / CGFloat(total))
+                Color.clear
+                    .overlay(alignment: .top) {
+                        Capsule().fill(.primary.opacity(contrast == .increased ? 0.64 : 0.30))
+                            .frame(width: CandidateLayout.thumbWidth, height: thumb)
+                            .offset(y: (travel - thumb) * CGFloat(first) / CGFloat(total - 5))
+                            .animation(navigating ? .easeOut(duration: 0.115) : nil, value: first)
+                    }
+                    .contentShape(.rect)
+                    .gesture(DragGesture(minimumDistance: 0).onChanged { point in
+                        let fraction = (point.location.y - thumb / 2) / max(1, travel - thumb)
+                        let target = Int((max(0, min(1, fraction)) * CGFloat(total - 5)).rounded())
+                        if let firstCell = layout.rows[target].cells.first { action(.scrollTo(firstCell.id)) }
+                    })
+            }
+        }
+        .frame(width: CandidateLayout.scrollWidth).padding(.vertical, CandidateLayout.focusInset)
+    }
+
+    private func label(_ cell: CandidateLayout.Cell, active: Bool, light: Bool) -> some View {
+        let number = cell.number
+        return HStack(spacing: 5) {
+            Text("\(number)")
+                .font(.system(size: 8, weight: light ? .medium : .regular))
+                .foregroundStyle(light ? Color.white : .secondary)
+                .opacity(active ? 1 : 0)
+                .frame(width: 6)
+                .offset(x: light ? 0 : 0.5)
+            Text(verbatim: cell.text)
+                .font(.system(size: 16, weight: .regular))
+                .lineLimit(1).truncationMode(.middle)
+                .foregroundStyle(light ? Color.white : .primary)
+                .offset(y: -0.5)
+            if let readings = cell.detail {
+                Spacer(minLength: 2)
+                Text(verbatim: readings)
+                    .font(.system(size: 12, weight: light ? .medium : .regular))
+                    .foregroundStyle(light ? Color.white : .secondary)
+                    .lineLimit(1).truncationMode(.tail).padding(.trailing, 2)
+            }
+        }
+        .geometryGroup()
+        .padding(.leading, 3).padding(.trailing, 4)
+        .frame(width: max(1, cell.width - 4), height: 24, alignment: .leading)
+        .frame(width: cell.width, height: CandidateLayout.height)
+    }
+
+    private func item(_ cell: CandidateLayout.Cell, active: Bool) -> some View {
+        let chosen = selection == cell.id
+        let number = cell.number
+        let index = cell.id
+        return Button { action(.select(index)) } label: {
+            label(cell, active: active, light: false)
+                .background {
+                    Capsule().fill(.primary.opacity(hovered == index && !chosen ? 0.09 : 0))
+                        .padding(2)
+                        .animation(moving ? .easeOut(duration: 0.085) : nil, value: hovered == index)
+                }
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in hovered = inside ? index : nil }
+        .help(cell.detail.map { cell.text + "  " + $0 } ?? cell.text)
+        .accessibilityLabel(active ? "\(number)，\(cell.text)" : cell.text)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+
+@MainActor final class CandidatePanel: NSPanel {
+    private var revision: UInt64 = 0
+    private var action: (InputKey) -> Void = { _ in }
+    private let host = NSHostingView<CandidateStrip?>(rootView: nil)
+    private var layout: CandidateLayout?
+    // Keep the keyboard's hit map synchronous but present at most one snapshot
+    // per main queue turn. A commit before that turn invalidates the snapshot.
+    private struct Presentation {
+        let frame: NSRect
+        let level: Int
+        let anchor: UnitPoint
+        let selection: Int
+        let row: Int
+        let first: Int
+        let revision: UInt64
+        let layout: CandidateLayout
+        let change: StripUpdate
+    }
+    private var pending: Presentation?
+    private var scheduled = false
+    private var requestedStructures = false
+    private var last: Presentation?
+    private var motion: CandidateMotion?
+    private var clock: CADisplayLink?
+    private var outgoing: ClosingGrid?
+    private var lifetime: UInt64 = 0
+    private var enter = false
+    private var restoreMousePolicy: Bool?
+    var isDismissing: Bool { restoreMousePolicy != nil }
+    var animationsEnabled = true
+    var isResizing: Bool { motion != nil }
+    private var allowsMotion: Bool {
+        animationsEnabled && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+    private var first = 0
+    private weak var owner: AnyObject?
+    private var scrolled: CGFloat = 0
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    init() {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: true)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = true
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        animationBehavior = .none
+        host.sizingOptions = []
+        contentView = host
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        guard event.type == .scrollWheel else { super.sendEvent(event); return }
+        guard owner != nil, revision == last?.revision else { return }
+        if event.phase == .began { scrolled = 0 }
+        guard event.momentumPhase.isEmpty else { return }
+        scrolled += event.scrollingDeltaY
+        if abs(scrolled) >= (event.hasPreciseScrollingDeltas ? 16 : 1) {
+            if layout?.expanded == false { action(.toggleExpansion) }
+            else { action(.page(scrolled > 0 ? -1 : 1)) }
+            scrolled = 0
+        }
+    }
+
+    func dismiss(for source: AnyObject, effect: StripExit = .immediate, confirmation: Int? = nil) {
+        guard source === owner else { return }
+        if isDismissing {
+            if effect == .immediate { finishDismissal() }
+            return
+        }
+        let canDefer = effect != .immediate && isVisible && !isResizing && last?.revision == revision && allowsMotion
+        stopMotion()
+        pending = nil
+        last = nil
+        scrolled = 0
+        revision &+= 1
+        action = { _ in }
+        layout = nil
+        guard canDefer else { finishDismissal(); return }
+
+        // Editing is finished. The old surface can only draw, never pick.
+        restoreMousePolicy = ignoresMouseEvents
+        ignoresMouseEvents = true
+        // Send the text to the client before doing any SwiftUI work.
+        DispatchQueue.main.async { [weak self, revision] in
+            guard let self, self.revision == revision, self.isDismissing else { return }
+            // Let the client receive the commit before ordering out. A new
+            // spelling in this run loop can reuse the window without a flash.
+            guard effect != .finishTyping, var surface = self.host.rootView else {
+                self.finishDismissal()
+                return
+            }
+            if effect == .commit, let confirmation {
+                let lines = surface.layout.rows.dropFirst(surface.first).prefix(5)
+                guard let line = lines.first(where: { $0.cells.contains { $0.id == confirmation } }) else {
+                    self.finishDismissal()
+                    return
+                }
+                surface.row = line.id
+                surface.selection = confirmation
+            }
+            surface.exit = effect
+            self.host.rootView = surface
+            DispatchQueue.main.asyncAfter(deadline: .now() + effect.duration + 0.022) { [weak self] in
+                guard let self, self.revision == revision, self.isDismissing else { return }
+                self.finishDismissal()
+            }
+        }
+    }
+
+    private func cancelDismissal() {
+        if let restoreMousePolicy {
+            ignoresMouseEvents = restoreMousePolicy
+            self.restoreMousePolicy = nil
+        }
+    }
+
+    private func finishDismissal() {
+        if isVisible { orderOut(nil) }
+        cancelDismissal()
+        host.rootView = nil
+        owner = nil
+    }
+
+    func show(for source: AnyObject, session: Composition, at caret: NSRect, clientLevel: Int,
+              limit: Int, catalog: CharacterCatalog?, deferPresentation: Bool = false,
+              change: StripUpdate = .interaction, action: @escaping (InputKey) -> Void) {
+        guard session.expanded || !session.candidates.isEmpty else { dismiss(for: source); return }
+        let screen = NSScreen.screens.first { $0.frame.contains(caret.origin) } ?? NSScreen.main
+        guard let visible = screen?.visibleFrame.insetBy(dx: 5, dy: 5) else { return }
+        let nextLevel = max(NSWindow.Level.floating.rawValue, clientLevel + 1)
+        if isDismissing || source !== owner {
+            if owner !== source {
+                lifetime &+= 1
+            }
+            enter = !isVisible && change != .continuation
+            cancelDismissal()
+            stopMotion()
+            last = nil
+            scrolled = 0
+        }
+        if source !== owner || layout?.revision != session.revision || layout?.isWordCompletion != session.isWordCompletion
+            || (layout?.size.width ?? 0) > visible.width {
+            if session.expanded, !session.isWordCompletion, !requestedStructures, let catalog {
+                requestedStructures = true
+                Task.detached(priority: .utility) { catalog.prepareStructures() }
+            }
+            owner = source
+            revision &+= 1
+            layout = CandidateLayout(session: session, available: visible.width, limit: limit, catalog: catalog)
+            first = 0
+        }
+        guard let layout else { return }
+        self.action = action
+        let row = session.rowIndex
+        first = max(0, min(first, row))
+        if row >= first + 5 { first = row - 4 }
+        let next = CandidatePosition.frame(size: layout.size, caret: caret, visible: visible)
+        let anchor = UnitPoint(x: min(1, max(0, (caret.minX - next.minX) / max(1, next.width))),
+                               y: next.minY >= caret.maxY ? 1 : 0)
+        pending = Presentation(frame: next, level: nextLevel, anchor: anchor, selection: session.selection,
+                               row: row, first: first, revision: revision, layout: layout,
+                               change: change)
+        if !deferPresentation { present(); return }
+        guard !scheduled else { return }
+        scheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.scheduled = false
+            self?.present()
+        }
+    }
+
+    private func present() {
+        guard let update = pending, update.revision == revision, owner != nil else { return }
+        pending = nil
+        let next = update.frame
+        if level.rawValue != update.level { level = .init(rawValue: update.level) }
+        let toggled = last.map { $0.layout.expanded != update.layout.expanded } ?? false
+        // The opening surface can continue while typing or switching tabs.
+        // A closing surface holds old rows, so discard it on a new spelling.
+        let continues = motion?.target == next && !toggled && (update.layout.expanded || last?.revision == revision)
+        if !continues {
+            stopMotion()
+            if toggled, update.change == .interaction, isVisible, allowsMotion,
+               let previous = last, let resize = CandidateMotion(from: frame, to: next, now: CACurrentMediaTime()) {
+                motion = resize
+                if !update.layout.expanded {
+                    // Only below-row art survives closing. The new strip owns
+                    // all actions, including immediate numeric selections.
+                    outgoing = ClosingGrid(layout: previous.layout, first: previous.first)
+                }
+            }
+        }
+        if last?.revision != revision || last?.selection != update.selection || last?.first != update.first
+            || last?.anchor != update.anchor {
+            // Only morph the very same candidates. Group labels, readings
+            // and the new frequency row must never cross-fade into each other.
+            let spacing = update.change == .interaction && motion != nil && last?.layout.category == .frequency
+                && update.layout.category == .frequency && last?.first == 0
+            render(update, animating: spacing)
+        }
+        last = update
+        if let motion {
+            if clock == nil {
+                applyFrame(motion.initialFrame)
+                let link = displayLink(target: self, selector: #selector(advance(_:)))
+                clock = link
+                link.add(to: .main, forMode: .common)
+            }
+        } else {
+            applyFrame(next)
+        }
+        if !isVisible { orderFrontRegardless() }
+    }
+
+    private func render(_ update: Presentation, animating: Bool) {
+        let layout = update.layout
+        let glide = update.change == .interaction && (last.map {
+            $0.layout.category == layout.category && $0.layout.expanded == layout.expanded
+                && abs($0.row - update.row) <= 1 && abs($0.first - update.first) <= 1
+                && ($0.revision == revision || $0.selection == update.selection)
+        } ?? false)
+        let previousFocus = (glide || animating) ? last.flatMap {
+            $0.layout.focusFrame(selection: $0.selection, row: $0.row, start: $0.first)
+        } : nil
+        host.rootView = CandidateStrip(layout: layout, selection: update.selection, row: update.row,
+                                        first: update.first, action: { [weak self, revision] key in
+            guard let self, self.revision == revision, self.owner != nil else { return }
+            if case .scrollTo(let index) = key,
+               let target = layout.rows.firstIndex(where: { $0.cells.first?.id == index }) {
+                self.first = target
+                self.action(.highlight(index))
+            } else { self.action(key) }
+        }, enabled: animationsEnabled, change: update.change, enter: animationsEnabled && enter,
+           lifetime: lifetime, anchor: update.anchor, previousFocus: previousFocus,
+           animatesSpacing: animating, outgoing: outgoing)
+    }
+
+    private func applyFrame(_ next: CGRect) {
+        guard frame != next else { return }
+        let resize = frame.size != next.size
+        setFrame(next, display: false)
+        if resize { invalidateShadow() }
+    }
+
+    private func stopMotion() {
+        clock?.invalidate()
+        clock = nil
+        motion = nil
+        outgoing = nil
+    }
+
+    @objc private func advance(_ link: CADisplayLink) {
+        guard link === clock else { return }
+        guard var motion, let last, owner != nil, isVisible else { stopMotion(); return }
+        let next = allowsMotion ? motion.advance(to: link.targetTimestamp) : motion.target
+        self.motion = motion
+        applyFrame(next)
+        guard link === clock else { return }
+        if next == motion.target {
+            let needsCleanup = outgoing != nil
+            stopMotion()
+            if needsCleanup && last.revision == revision { render(last, animating: false) }
+        }
+    }
+}

@@ -1,0 +1,164 @@
+import Foundation
+
+extension Lexicon {
+    /// Offline compiler shared by the command-line tool and fixture tests.
+    public static func build(tsv: String, to url: URL) throws {
+        var groups: [String: [Word]] = [:]
+        var count = 0
+        for (index, line) in tsv.split(whereSeparator: \.isNewline).enumerated() {
+            if line.hasPrefix("#") { continue }
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+            guard fields.count == 3, let frequency = UInt32(fields[2]), frequency > 0,
+                  !fields[1].isEmpty, fields[1].utf8.count <= 255 else { throw Failure.invalidRow(index + 1) }
+            let parts = fields[0].split(separator: " ")
+            let full = parts.joined()
+            guard (1...64).contains(full.utf8.count),
+                  full.utf8.allSatisfy({ (97...122).contains($0) }) else { throw Failure.invalidRow(index + 1) }
+            count += 1
+            let text = String(fields[1])
+            func add(_ alias: [Substring], _ type: Word.Match) {
+                let group = alias.joined()
+                let word = Word(text: text, frequency: frequency, boundaries: Word.mask(alias), match: type)
+                groups[group, default: []].append(word)
+            }
+            add(parts, .exact)
+            let initials = parts.map { $0.prefix(1) }
+            if parts.count == 1 {
+                for length in 1..<full.utf8.count {
+                    add([parts[0].prefix(length)], .partial)
+                }
+            } else {
+                add(initials, .short)
+                // Offer the most frequent next syllable only after two complete ones.
+                if parts.count >= 3 && frequency >= 100 {
+                    add(Array(parts.dropLast()), .completion)
+                }
+                // Complete the last syllable as it is typed. Unlike a word
+                // completion, this can take part in the final conversion.
+                if frequency >= 100, let last = parts.last, last.count > 2 {
+                    var prefix = parts
+                    for length in 2..<last.count {
+                        prefix[parts.count - 1] = last.prefix(length)
+                        add(prefix, .partial)
+                    }
+                }
+                // A retroflex initial can be typed in short or long form,
+                // independently of the other syllables. Expand the Cartesian
+                // product only for short words (at most 3^5 spellings).
+                if frequency >= 30 {
+                    if parts.count <= 5 {
+                        var alias = parts
+                        func expand(_ i: Int, abbreviated: Bool) {
+                            guard i < parts.count else {
+                                if abbreviated && alias != initials { add(alias, .short) }
+                                return
+                            }
+                            let part = parts[i]
+                            alias[i] = part
+                            expand(i + 1, abbreviated: abbreviated)
+                            guard part.count > 1 else { return }
+                            alias[i] = initials[i]
+                            expand(i + 1, abbreviated: true)
+                            let onset = part.prefix(2)
+                            if part.count > 2 && (onset == "zh" || onset == "ch" || onset == "sh") {
+                                alias[i] = onset
+                                expand(i + 1, abbreviated: true)
+                            }
+                            // An abbreviated prefix can be followed by the
+                            // beginning of a full final syllable. Keep this
+                            // below exact matches and avoid indexing rare stems.
+                            if abbreviated && i == parts.count - 1 && frequency >= 500 && part.count > 2 {
+                                for length in 2..<part.count {
+                                    alias[i] = part.prefix(length)
+                                    add(alias, .short)
+                                }
+                            }
+                        }
+                        expand(0, abbreviated: false)
+                    } else {
+                        for i in 1..<parts.count {
+                            add(Array(parts.prefix(i) + initials.dropFirst(i)), .short)
+                            add(Array(initials.prefix(i) + parts.dropFirst(i)), .short)
+                        }
+                        for i in parts.indices where ["zh", "ch", "sh"].contains(parts[i].prefix(2)) {
+                            var short = initials
+                            short[i] = parts[i].prefix(2)
+                            add(short, .short)
+                            var mixed = parts
+                            mixed[i] = short[i]
+                            add(mixed, .short)
+                        }
+                    }
+                }
+            }
+        }
+        guard count > 0 else { throw Failure.emptyDictionary }
+        var slots = 1
+        while slots < 2 * groups.count { slots *= 2 }
+        var offsets = [UInt32](repeating: 0, count: slots)
+        var body = Data()
+        body.reserveCapacity(count * 70)
+        for key in groups.keys.sorted() {
+            let hash = key.utf8.reduce(seed, step)
+            var slot = Int(truncatingIfNeeded: hash) & (slots - 1)
+            var probes = 0
+            while offsets[slot] != 0 {
+                probes += 1
+                guard probes < 256 else { throw Failure.corruptIndex }
+                slot = (slot + 1) & (slots - 1)
+            }
+            offsets[slot] = UInt32(16 + slots * 4 + body.count).littleEndian
+            let words = groups[key]!.sorted { $0.rank > $1.rank }
+            var seen = Set<String>()
+            var sizes = [0, 0, 0, 0]
+            let list = words.filter { item in
+                let type = Int(item.match.rawValue)
+                guard sizes[type] < [512, 80, 80, 5][type], seen.insert(item.text).inserted else { return false }
+                sizes[type] += 1
+                return true
+            }
+            body.append(UInt8(key.utf8.count))
+            body.append(contentsOf: key.utf8)
+            body.appendLE(UInt16(list.count))
+            for word in list {
+                body.append(word.match.rawValue)
+                body.appendLE(word.frequency)
+                body.appendLE(word.boundaries)
+                body.append(UInt8(word.text.utf8.count))
+                body.append(contentsOf: word.text.utf8)
+            }
+        }
+        var data = Data()
+        data.appendLE(magic)
+        data.appendLE(UInt32(slots))
+        data.appendLE(UInt32(count))
+        data.appendLE(UInt32(16 + slots * 4 + body.count))
+        offsets.withUnsafeBytes { data.append(contentsOf: $0) }
+        data.append(body)
+        try data.write(to: url, options: .atomic)
+    }
+}
+
+private extension Word {
+    /// Rank once at compile time so the decoder only needs one lookup per
+    /// suffix. Prefer an exact reading unless its frequency is very low
+    /// relative to a word with a still-incomplete last syllable.
+    var rank: (Int, UInt64) {
+        let weight = UInt64(frequency)
+        switch match {
+        case .exact: return (4, weight * 128)
+        case .partial where boundaries != 1: return (4, weight)
+        // Keep a valid Pinyin prefix ("zh", "zho") together, ahead of
+        // competing initials. English autocomplete stays below initials.
+        case .partial: return ((text.utf8.first ?? 0) >= 128 ? 3 : 1, weight)
+        case .short: return (2, weight)
+        case .completion: return (0, weight)
+        }
+    }
+}
+
+private extension Data {
+    mutating func appendLE<T: FixedWidthInteger>(_ value: T) {
+        Swift.withUnsafeBytes(of: value.littleEndian) { append(contentsOf: $0) }
+    }
+}

@@ -1,0 +1,61 @@
+SHELL := /bin/sh
+BUILD := build
+APP := $(BUILD)/keyboard.app
+RES := $(APP)/Contents/Resources
+BIN := .build/release
+
+.PHONY: all app compile test check check-mixed verify preview install bench
+all: app
+
+compile:
+	swift build --configuration release
+
+$(BUILD):
+	mkdir -p $(BUILD)
+
+$(BUILD)/KeyboardMenu.tiff: Tools/Icons.swift | $(BUILD)
+	xcrun swift -swift-version 6 Tools/Icons.swift "$@"
+
+app: compile $(BUILD)/KeyboardMenu.tiff | $(BUILD)
+	$(BIN)/keyboard-tool build Data/pinyin.tsv "$(BUILD)/pinyin.kbd"
+	mkdir -p "$(RES)" "$(APP)/Contents/MacOS"
+	cp "$(BIN)/keyboard" "$(APP)/Contents/MacOS/"
+	cp Packaging/Info.plist "$(APP)/Contents/"
+	cp -R Packaging/*.lproj "$(RES)/"
+	rm -f "$(RES)/keyboard.tiff"
+	xcrun actool --compile "$(abspath $(RES))" --platform macosx --minimum-deployment-target 27.0 \
+		--target-device mac --app-icon keyboard --output-partial-info-plist "$(abspath $(BUILD))/icons.plist" \
+		"$(abspath Packaging/keyboard.icon)"
+	cp Data/characters.tsv Data/english.txt $(BUILD)/pinyin.kbd $(BUILD)/KeyboardMenu.tiff THIRD_PARTY_NOTICES.md "$(RES)/"
+	plutil -lint "$(APP)/Contents/Info.plist"
+	codesign --force --sign - "$(APP)"
+	codesign --verify --strict --verbose=2 "$(APP)"
+
+test:
+	swift test
+
+check: app
+	./Scripts/check.sh
+
+check-mixed: app
+	xcrun swiftc -swift-version 6 -O -I $(BIN) $(BIN)/KeyboardCore.o $(BIN)/KeyboardPinyin.o $(BIN)/KeyboardEnglish.o Tools/Lexicon/Mixed.swift -o $(BUILD)/check-mixed
+	$(BUILD)/check-mixed
+
+verify: test check check-mixed
+	python3 Tests/Regression/compare.py
+
+preview: app
+	open -n "$(APP)" --args --preview
+
+install: app
+	./Scripts/install.sh
+
+bench: app
+	$(BIN)/keyboard-tool bench $(BUILD)/pinyin.kbd
+
+.PHONY: enable status
+enable: app
+	./Scripts/install.sh --enable
+
+status:
+	xcrun swift Tools/Register.swift --status

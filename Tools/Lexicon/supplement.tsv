@@ -1,0 +1,330 @@
+# Common keyboard and conversational readings
+en	嗯	175000
+lv	绿	8200
+shui	水	50000
+yun	云	37000
+liang	两	39000
+zhuo	桌	2950
+liao	聊	19500
+zan	赞	11300
+qing	请	67000
+huan	还	22200
+yang	养	15100
+da	大	136000
+chong	重	9000
+ji	几	82100
+ni hao shi jie	你好世界	860
+da jia hao	大家好	16800
+ni hao ma	你好吗	6700
+ni hao ya	你好呀	1600
+ni hao a	你好啊	3100
+zai ma	在吗	12800
+nin hao	您好	19000
+zao an	早安	11600
+zao shang hao	早上好	9200
+shang wu hao	上午好	1600
+zhong wu hao	中午好	3700
+xia wu hao	下午好	5100
+wan shang hao	晚上好	6200
+wan an	晚安	14100
+xie xie ni	谢谢你	11300
+xie xie nin	谢谢您	3900
+xie xie da jia	谢谢大家	4200
+fei chang gan xie	非常感谢	4500
+bu ke qi	不客气	8900
+xin ku le	辛苦了	12300
+ma fan le	麻烦了	6700
+mei wen ti	没问题	18500
+mei guan xi	没关系	12100
+bu hao yi si	不好意思	13200
+ming tian jian	明天见	3200
+hui tou jian	回头见	1600
+yi hui er jian	一会儿见	1100
+kai wan xiao	开玩笑	8300
+wo zhi dao le	我知道了	5600
+wo ming bai le	我明白了	4200
+wo ai ni	我爱你	14200
+wo ai zhong guo	我爱中国	600
+wo xi huan	我喜欢	12700
+wo jue de	我觉得	34200
+wo yi jing	我已经	12300
+hen gao xing ren shi ni	很高兴认识你	1900
+jin tian tian qi	今天天气	3700
+tian qi zen me yang	天气怎么样	1750
+tian qi bu cuo	天气不错	1700
+tian qi hen hao	天气很好	1400
+xia yu le	下雨了	2800
+chi fan le ma	吃饭了吗	2200
+ni zai gan ma	你在干嘛	3100
+deng yi xia	等一下	15700
+shao deng yi xia	稍等一下	2400
+xin nian kuai le	新年快乐	9900
+chun jie kuai le	春节快乐	6500
+sheng ri kuai le	生日快乐	11500
+zhou mo yu kuai	周末愉快	1900
+hao jiu bu jian	好久不见	3100
+yi lu ping an	一路平安	1700
+fan yi yi xia	翻译一下	1200
+mei shi er	没事儿	2150
+yi dian er	一点儿	2300
+xian shang	线上	15000
+xian xia	线下	12800
+gao tie	高铁	9600
+dong che	动车	4400
+wang yue che	网约车	4200
+da che	打车	5700
+shang che	上车	5800
+xian shi	显示	51000
+sao ma	扫码	6200
+sao yi sao	扫一扫	3300
+er wei ma	二维码	9800
+shou kuan ma	收款码	4300
+fu kuan ma	付款码	4700
+yan zheng ma	验证码	12200
+shou ji hao	手机号	10500
+shou ji hao ma	手机号码	4320
+shou huo di zhi	收货地址	3600
+kuai di	快递	15700
+wai mai	外卖	12200
+hui yi shi	会议室	5300
+kai hui ma	开会吗	1220
+shi pin hui yi	视频会议	4200
+xian shang hui yi	线上会议	1600
+gong zuo ri	工作日	5200
+xing qi yi	星期一	5300
+zhou yi	周一	8100
+zhou er	周二	6500
+zhou san	周三	7100
+zhou si	周四	7400
+zhou wu	周五	9300
+zhou liu	周六	8700
+zhou ri	周日	7900
+# Computing, text input and development
+yuan sheng	原生	3600
+pin yin	拼音	6400
+ci ku	词库	4200
+shu ru fa	输入法	8100
+zhong wen shu ru fa	中文输入法	2600
+pin yin shu ru fa	拼音输入法	2500
+zhong wen pin yin	中文拼音	1300
+zhong wen shu ru	中文输入	1600
+jian ti zhong wen	简体中文	3700
+fan ti zhong wen	繁体中文	3100
+jian ti pin yin	简体拼音	1250
+zi ding yi	自定义	12100
+zi ding yi ci ku	自定义词库	910
+yong hu ci ku	用户词库	720
+ge ren ci ku	个人词库	410
+ci pin	词频	1500
+ci tiao	词条	3100
+quan pin	全拼	1300
+shuang pin	双拼	1450
+jian pin	简拼	1040
+hou xuan ci	候选词	1750
+hou xuan chuang	候选窗	670
+shang ping	上屏	940
+fen ci	分词	2100
+mo hu yin	模糊音	930
+duo yin zi	多音字	1400
+lian xiang ci	联想词	730
+yu liao	语料	3500
+yu liao ku	语料库	1700
+jian pan kuai jie jian	键盘快捷键	900
+kuai jie jian	快捷键	11400
+shu ru yuan	输入源	1700
+shu ru kuang	输入框	4300
+dao ru	导入	9200
+dao chu	导出	11200
+ping guo	苹果	15200
+ping guo dian nao	苹果电脑	5600
+ping guo shou ji	苹果手机	7400
+cao zuo xi tong	操作系统	8300
+xi tong she zhi	系统设置	6400
+tong zhi zhong xin	通知中心	1200
+kong zhi zhong xin	控制中心	2100
+cai dan lan	菜单栏	2300
+zhuang tai lan	状态栏	1600
+gong ju lan	工具栏	2500
+fang da jing	放大镜	1800
+an se mo shi	暗色模式	2000
+shen se mo shi	深色模式	2100
+qian se mo shi	浅色模式	1200
+ye tai bo li	液态玻璃	800
+ying yong cheng xu	应用程序	6300
+ying yong shang dian	应用商店	3400
+liu lan qi	浏览器	16100
+you jian	邮件	16200
+dian zi you jian	电子邮件	5600
+fu zhi	复制	15700
+zhan tie	粘贴	11200
+jian tie ban	剪贴板	5200
+jie tu	截图	14200
+lu ping	录屏	3400
+ping mu gong xiang	屏幕共享	1700
+kuai jie zhi ling	快捷指令	2100
+wang pan	网盘	5600
+yun pan	云盘	4200
+yun duan	云端	4310
+li xian	离线	6100
+yin si	隐私	9700
+kai fa zhe	开发者	8600
+kai fa gong ju	开发工具	3300
+kai yuan	开源	13800
+kai yuan xiang mu	开源项目	2400
+yuan dai ma	源代码	5100
+yuan ma	源码	7600
+dai ma ku	代码库	3100
+dai ma shen cha	代码审查	1300
+dai ma bu quan	代码补全	800
+zi dong bu quan	自动补全	1500
+xie dai ma	写代码	4300
+bian cheng yu yan	编程语言	4500
+jie kou	接口	14200
+fen zhi	分支	8100
+ban ben hao	版本号	2200
+ban ben kong zhi	版本控制	1600
+xiang mu mu lu	项目目录	1200
+jia gou she ji	架构设计	1800
+bian yi qi	编译器	3500
+dan yuan ce shi	单元测试	2900
+zi dong hua ce shi	自动化测试	1300
+you hua	优化	18400
+xing neng you hua	性能优化	1700
+xiang ying shi jian	响应时间	1800
+ming ling hang	命令行	5400
+zhong duan	终端	8400
+qian duan	前端	11100
+hou duan	后端	9300
+fu wu qi	服务器	19500
+ke hu duan	客户端	11600
+yun ji suan	云计算	5400
+kuo zhan	扩展	13200
+cha jian	插件	10100
+duo xian cheng	多线程	3800
+yi bu	异步	3900
+bing fa	并发	3600
+huan cun	缓存	12700
+kai fa huan jing	开发环境	2700
+yong hu jie mian	用户界面	3200
+yong hu ti yan	用户体验	5900
+jiao hu she ji	交互设计	2600
+wu zhang ai	无障碍	3100
+duo yu yan	多语言	2800
+# Modern services, collaboration and machine learning
+wei xin	微信	61000
+wei xin qun	微信群	6500
+peng you quan	朋友圈	12800
+gong zhong hao	公众号	13600
+xiao cheng xu	小程序	12000
+shi pin hao	视频号	5200
+zhi fu bao	支付宝	17200
+zhi hu	知乎	7200
+wei bo	微博	13500
+xiao hong shu	小红书	14700
+dou yin	抖音	19300
+kuai shou	快手	6400
+bi li bi li	哔哩哔哩	3100
+mei tuan	美团	9400
+jing dong	京东	11800
+tao bao	淘宝	17300
+pin duo duo	拼多多	8300
+bai du	百度	14700
+gu ge	谷歌	11200
+teng xun	腾讯	12600
+teng xun hui yi	腾讯会议	3200
+fei shu	飞书	5300
+ding ding	钉钉	4100
+zi jie tiao dong	字节跳动	3300
+hua wei	华为	19300
+xiao mi	小米	15900
+xin neng yuan	新能源	9100
+xin neng yuan qi che	新能源汽车	3700
+dian dong che	电动车	8900
+chong dian zhuang	充电桩	2700
+chong dian bao	充电宝	3200
+zhi neng shou ji	智能手机	6700
+lan ya	蓝牙	9800
+wu xian wang luo	无线网络	3800
+ren gong zhi neng	人工智能	21800
+ji qi xue xi	机器学习	9500
+shen du xue xi	深度学习	7000
+zi ran yu yan	自然语言	4100
+zi ran yu yan chu li	自然语言处理	2600
+ji suan ji shi jue	计算机视觉	2300
+yu yin shi bie	语音识别	3900
+yu yin shu ru	语音输入	2800
+shen jing wang luo	神经网络	5500
+sheng cheng shi	生成式	3100
+sheng cheng shi ren gong zhi neng	生成式人工智能	1900
+da mo xing	大模型	12700
+da yu yan mo xing	大语言模型	8200
+yu yan mo xing	语言模型	5900
+ben di mo xing	本地模型	2600
+xun lian shu ju	训练数据	2200
+shu ju ji	数据集	4900
+shu ju fen xi	数据分析	6600
+duo mo tai	多模态	4300
+ti shi ci	提示词	6700
+shang xia wen	上下文	8200
+zhi neng ti	智能体	5900
+dui hua kuang	对话框	2600
+ji qi ren	机器人	11200
+sheng cheng qi	生成器	3600
+xiang liang	向量	4300
+xiang liang shu ju ku	向量数据库	1300
+tu xiang sheng cheng	图像生成	1700
+zi dong hua	自动化	7100
+gong zuo liu	工作流	7200
+zhi shi ku	知识库	6200
+yi jian	一键	8500
+duan shi pin	短视频	11000
+zhi bo	直播	18100
+fen xiang	分享	24800
+shou cang	收藏	13800
+dian zan	点赞	9400
+zhuan fa	转发	12100
+guan zhu	关注	29000
+tong bu	同步	16100
+shou quan	授权	9400
+deng lu	登录	24500
+zhang hao	账号	16100
+mi ma	密码	15200
+# Product name and technical terms typed as-is
+keyboard	keyboard	5350
+swift	Swift	2300
+swiftui	SwiftUI	1700
+macos	macOS	3600
+iphone	iPhone	3200
+xcode	Xcode	1900
+chatgpt	ChatGPT	2900
+codex	Codex	900
+openai	OpenAI	2100
+github	GitHub	2400
+gitlab	GitLab	750
+git	Git	1300
+mac	Mac	2100
+apple	Apple	1800
+ipad	iPad	1900
+ios	iOS	2400
+ipados	iPadOS	550
+macbook	MacBook	1800
+airpods	AirPods	1200
+icloud	iCloud	1100
+appkit	AppKit	800
+uikit	UIKit	790
+homebrew	Homebrew	740
+safari	Safari	640
+chrome	Chrome	1500
+google	Google	1900
+python	Python	1600
+javascript	JavaScript	1300
+typescript	TypeScript	1350
+rust	Rust	870
+linux	Linux	710
+android	Android	1800
+windows	Windows	1700
+docker	Docker	750
+vscode	VSCode	900
+claude	Claude	1200
+gemini	Gemini	1300
+deepseek	DeepSeek	1200

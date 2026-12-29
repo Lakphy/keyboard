@@ -1,0 +1,71 @@
+# 构建与测试
+
+[项目首页](../README.md) · [按键与个人词库](Usage.md) · [第三方数据](../THIRD_PARTY_NOTICES.md)
+
+本页记录项目的构建和验证过程。使用权限见[项目权利说明](../README.md#权利说明)。
+
+## 开发环境
+
+- 目标系统为 macOS 27。[Swift 包](../Package.swift)要求 Swift tools 6.3 或更新版本，打包需要完整的 Xcode 27 和 macOS 27 SDK。
+- 0.9.2 在 Apple Silicon、macOS 27.4、Xcode 27.3、Swift 6.4.4 和 macOS 27.3 SDK 上验证。
+- 回归脚本和可选的词库重建脚本需要 Python 3.9 或更新版本。常规构建直接读取仓库内的词表，无需下载训练数据、安装第三方包或配置密钥。
+
+## 构建与预览
+
+在项目根目录执行以下命令。
+
+```sh
+make app
+make preview
+```
+
+`make app` 生成 `build/keyboard.app`，包含输入服务、词库索引、中文和英文资源、[应用图标](../Packaging/keyboard.icon)及[菜单图标](../Tools/Icons.swift)。[浅色和深色预览](Icons/keyboard.png)展示这两类图标。构建只使用本机临时签名。
+
+`make preview` 打开独立的试打窗口，无需安装或切换系统输入源。预览与已安装版本共用设置、个人词库和学习记录。在预览中改动这些数据也会影响正式输入源。
+
+## 验证
+
+在已登录图形桌面的 Mac 上运行 `make verify`。此命令不会安装输入法或更改当前输入源。它依次执行下表前四项。
+
+| 命令 | 检查内容 |
+| --- | --- |
+| `make test` | 引擎、选词会话、设置、学习记录、视图布局及 NSTextView 交互 |
+| `make check` | 应用包签名、图标引用、独立连接名的 IMKServer 和 48 轮跨帧交互 |
+| `make check-mixed` | 对照加入英文前后的拼音候选和预编辑文字，详见[混排记录](English/mixed.md) |
+| `python3 Tests/Regression/compare.py` | 80 组拼音固定样本，检查首选和前七项命中数 |
+| `python3 Tests/Regression/field.py` | 60 组常用输入。加 `--cases holdout` 可复测另 30 组已公开的历史样本 |
+| `make bench` | 逐字符运行 4,560 次引擎查询并汇总分位数，不计跨进程通信和绘制耗时 |
+| `.build/release/keyboard-tool query build/pinyin.kbd kaixin jsj` | 查看分词结果与前十个候选 |
+
+单独运行 Python 回归脚本和查询工具前需要先执行 `make app`。固定样本只用于追踪回归，不能代表日常输入的总体准确率。
+
+## 安装和移除
+
+| 命令 | 对系统的影响 |
+| --- | --- |
+| `make status` | 查询当前输入源和 keyboard 的启用状态 |
+| `make install` | 安装到当前用户的 `~/Library/Input Methods/keyboard.app` 并注册。可在「系统设置 → 键盘 → 文本输入 → 编辑」手动添加 |
+| `make enable` | 完成安装、注册和启用，保留已有输入源。可在菜单栏选择 keyboard |
+
+更新时，[安装脚本](../Scripts/install.sh)校验旧包标识，在 `build/backup.*/previous-bundle` 保留上一版本。旧输入服务仍在运行时可能需要注销后重新登录。
+
+移除前切到其他输入源，在系统设置中移除 keyboard，再把上述应用包移到废纸篓。个人词库仍保存在[用户数据目录](Usage.md#用户词库)。
+
+## 代码结构
+
+| 模块 | 职责 |
+| --- | --- |
+| [KeyboardCore](../Sources/KeyboardCore) | 为各文本客户端管理独立会话，处理组合、分段、撤销、翻页和选词。候选消耗长度按原始输入字符数计算，系统光标位置按 UTF-16 计算 |
+| [KeyboardPinyin](../Sources/KeyboardPinyin) | 编译只读索引，以内存映射查询词库，使用动态规划分词。分层处理基础词库、个人词条和学习偏好 |
+| [KeyboardEnglish](../Sources/KeyboardEnglish) | 处理独立英文补全和小写混排，区分英文补充项与可以学习的拼音选择 |
+| [keyboard](../Sources/keyboard) | 对接 InputMethodKit，处理按键、预编辑、窗口定位与 SwiftUI 候选视图 |
+| [KeyboardPreferences](../Sources/KeyboardPreferences) | 设置、词条校验、导入导出、搜索和原子保存 |
+| [KeyboardTool](../Sources/KeyboardTool) | 离线构建索引、查询和运行基准测试 |
+
+[转换接口](../Sources/KeyboardCore/Conversion.swift)将语言引擎与界面分开。`ConversionEngine` 定义输入、转换、学习和标点，`CandidateRefining` 负责分类与声调，`CandidateMixing` 在候选生成后合并其他词表。新增语言还要在 Runtime 中选择引擎，为 InputSession 添加需要的按键映射，并在 [Info.plist](../Packaging/Info.plist) 和本地化资源中登记输入模式。
+
+## 词库
+
+[拼音词库](../Data/pinyin.tsv)含 317,265 条记录。离线编译时忽略以 `#` 开头的来源注释。完整重建才需要访问网络，脚本会下载固定版本并检查 SHA-256。数据格式、来源和顺序见[词库说明](../THIRD_PARTY_NOTICES.md)。
+
+当前支持首音节声调筛选及按部件查询。多音字根据字表记录的读音匹配，缺少结构数据的字无法通过拆字查找。浏览器、终端和编辑器对预编辑的处理可能不同。
