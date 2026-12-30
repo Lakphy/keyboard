@@ -3,6 +3,30 @@ import Foundation
 /// Whole-word retrieval is an idle-time task. Spellings bypass this path.
 /// Keep each original single character and protect explicit word completions.
 struct WordMixer: Sendable {
+    // InitialsIndex.text admits only 2...4 unified Han scalars. For plain
+    // Han text each suffix is exactly represented by the low 16*n bits.
+    // For other scripts keep String's original Unicode comparison semantics.
+    struct Mentions {
+        private var endings: [UInt64] = []
+        private var plain = true
+
+        init(_ context: String) {
+            endings.reserveCapacity(context.utf16.count)
+            var rolling: UInt64 = 0
+            for s in context.unicodeScalars {
+                guard (0x4e00..<0xa000).contains(s.value) else { plain = false; return }
+                rolling = (rolling << 16) | UInt64(s.value)
+                endings.append(rolling)
+            }
+        }
+
+        func contains(_ key: UInt64, length: Int, fallback: @autoclosure () -> Bool) -> Bool {
+            guard plain else { return fallback() }
+            let mask = UInt64.max >> ((4 - length) * 16)
+            return endings.contains { $0 & mask == key }
+        }
+    }
+
     struct Item {
         let word: String
         let features: SIMD32<Float>
@@ -60,6 +84,8 @@ struct WordMixer: Sendable {
         for item in forecast.ranked { add(item.key) }
         let written = language.written?.collocations(after: history, allowPair: true)
         var pool = [Item]()
+        pool.reserveCapacity(candidates.count)
+        let mentions = Mentions(context)
         let peak = forecast.ranked.first?.score ?? 0
         let length = Float(min(48, context.utf16.count))
         func logSupport(_ p: Float) -> Float { log1pf(max(0, p) * 1000) }
@@ -92,7 +118,8 @@ struct WordMixer: Sendable {
                 logSupport(Float(written?[key] ?? 0)) / 5, (neighbor?.lift ?? 0) / 6,
                 Float(language.prior(key, length: n)) / 8, Float(gain) / 8,
                 Float(gain - language.gain(history: 0, next: key, length: n)) / 5,
-                context.contains(word) ? 1 : 0, length / 24, Float(evidence.familiarity ?? 0) / 12
+                mentions.contains(key, length: n, fallback: context.contains(word)) ? 1 : 0,
+                length / 24, Float(evidence.familiarity ?? 0) / 12
             )
             if f.indices.allSatisfy({ f[$0].isFinite }) { pool.append(Item(word: word, features: f)) }
         }

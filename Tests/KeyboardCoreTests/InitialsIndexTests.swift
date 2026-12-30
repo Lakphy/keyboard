@@ -56,6 +56,27 @@ struct InitialsIndexTests {
         #expect(index.matches(code, after: suffix).map(\.lift) == index.matches(code, after: "桌面" + suffix).map(\.lift))
     }
 
+    @Test func selectiveWordLiftsMatchTheFullHomophoneGroup() throws {
+        let index = try InitialsIndex(url: root.appending(path: "initials.kbr"))
+        let context = "我们想去"
+        let letters = Array("bj".utf8)
+        let group = index.readings([0x626a], after: context)
+        let streamed = index.matches(letters, after: context)
+        #expect(streamed.map(\.word) == group.map(\.word))
+        #expect(streamed.map(\.lift.bitPattern) == group.map(\.lift.bitPattern))
+        let terms = group.filter { $0.prior > 0 }.suffix(14)
+        let words = try terms.map { term in
+            Word(text: try #require(InitialsIndex.text(term.word, length: 2)), frequency: 100,
+                 boundaries: 3, match: .short)
+        }
+        let head = try #require(words.first)
+        for size in [1, 3, 14] {
+            let expected = Dictionary(uniqueKeysWithValues: terms.prefix(size).map { ($0.word, Double($0.lift)) })
+            let actual = index.wordLifts(letters[...], head: head, options: Array(words.prefix(size)), after: context)
+            #expect(actual == expected)
+        }
+    }
+
     @Test func contextualSelectionPreservesPriorityAndConsumption() throws {
         let e = try engine()
         func convert(_ code: String, _ context: String) -> Conversion {

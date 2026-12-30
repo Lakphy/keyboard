@@ -14,6 +14,11 @@ import KeyboardPreferences
     var caretRect: NSRect { get }
     var clientLevel: Int { get }
     var followsDigit: Bool? { get }
+    var inputScenario: InputScenario { get }
+}
+
+extension TextClient {
+    var inputScenario: InputScenario { .general }
 }
 
 // Swift's isNumber also includes characters such as 一, 两 and 十.
@@ -44,9 +49,11 @@ let insertion = NSRange(location: NSNotFound, length: 0)
     }
     private var anchor: ContextAnchor?
     private var composingAfter: ContextAnchor?
-    private var pendingSelection: (code: String, text: String)?
+    private var pendingSelection: (code: String?, text: String, rejected: String?)?
+    private var cachedScenario: InputScenario?
     private var reverseLearning: (() -> Void)?
     private var sensitiveSequence = false
+    private var isolatedSpelling = false
     private var predictionTask: Task<Void, Never>?
     private var cadence = TypingCadence()
     private var interruptedNumber = false
@@ -77,8 +84,22 @@ let insertion = NSRange(location: NSNotFound, length: 0)
         panel = runtime.panel
         preferences = runtime.preferences
         pinyin.onSelection = { [weak self] code, text in
-            self?.pendingSelection = (code, text)
+            self?.pendingSelection = (code, text, nil)
         }
+    }
+
+    private func bindPersonalContext() {
+        guard preferences.learningEnabled, preferences.enhancedLearning, !sensitiveSequence, !isolatedSpelling else { return }
+        let scenario: InputScenario
+        if preferences.separateScenarios {
+            // One lookup per activation. The client returns only a category.
+            scenario = cachedScenario ?? client?.inputScenario ?? .general
+            guard learningRevision == runtime.learningRevision else { return }
+            cachedScenario = scenario
+        } else {
+            scenario = .general
+        }
+        runtime.bindLearning(to: self, scenario: scenario)
     }
 
     func handle(_ event: NSEvent) -> Bool {
@@ -198,17 +219,42 @@ let insertion = NSRange(location: NSNotFound, length: 0)
     @discardableResult func send(_ key: InputKey, tab: Bool = false) -> Bool {
         pendingSelection = nil
         defer { pendingSelection = nil }
-        if learningRevision != runtime.learningRevision || (composingAfter.map { $0.revision != panel.revision } ?? false) {
+        let policyChanged = learningRevision != runtime.learningRevision
+        if policyChanged || (composingAfter.map { $0.revision != panel.revision } ?? false) {
             clearContext()
+            cachedScenario = nil
             learningRevision = runtime.learningRevision
         }
         let secure = (usage.recorder.enabled || preferences.learningEnabled || runtime.predictor != nil) && client?.secureInput != false
-        usage.begin(composing: composition.isActive, continuing: anchor != nil, secure: secure || sensitiveSequence)
         if secure {
             clearContext()
             sensitiveSequence = true
         }
-        pinyin.allowsSelectionLearning = !sensitiveSequence
+        // An existing row can outlive a change to the learning policy or a
+        // transition into secure input. Never commit it or learn it back.
+        let invalidate = !isolatedSpelling && pinyin.isActive && (policyChanged || sensitiveSequence)
+        isolatedSpelling = isolatedSpelling || invalidate || sensitiveSequence
+        usage.begin(composing: composition.isActive, continuing: anchor != nil, secure: isolatedSpelling)
+        pinyin.allowsSelectionLearning = !isolatedSpelling
+        // IMK calls can re-enter through another client. Never leave the
+        // shared engine suppressed when control returns to the outer client.
+        let previousSuppression = engine.suppressPersonalization
+        engine.suppressPersonalization = isolatedSpelling
+        defer {
+            engine.suppressPersonalization = previousSuppression
+            if !pinyin.isActive { isolatedSpelling = false }
+        }
+        if invalidate {
+            panel.dismiss(for: self)
+            pinyin.reconvertOriginalSpelling()
+            // A click or digit refers to the old row, not the rebuilt one.
+            switch key {
+            case .select, .highlight, .scrollTo: return apply(.refresh)
+            case .character(let c) where c.isNumber && !pinyin.isLiteral: return apply(.refresh)
+            default: break
+            }
+        }
+        bindPersonalContext()
         // Backspace belongs to the document. Withdraw only the latest
         // confirmation, at its original collapsed caret, without eating it.
         if key == .backspace, reverseLearning != nil, preferences.learningEnabled,
@@ -286,6 +332,10 @@ let insertion = NSRange(location: NSNotFound, length: 0)
             pinyin.allowsSelectionLearning = false
         }
         let wasExpanded = composition.expanded
+        // Keep this separate from optional diagnostic samples. Only compare
+        // two whole, unfiltered candidates for the same confirmed spelling.
+        let alternateHead = confirmed && confirmation > 0 && preferences.learningEnabled
+            && preferences.enhancedLearning && !sensitiveSequence ? composition.candidates.first?.text : nil
         let first: String?
         if confirmed, confirmation > 0, usage.active, usage.recorder.captureChoices,
            composition.candidates.indices.contains(confirmation), let head = composition.candidates.first,
@@ -299,6 +349,12 @@ let insertion = NSRange(location: NSNotFound, length: 0)
         } else { start = nil }
         let result = composition.handle(key, precedingDigit: precedingDigit)
         usage.measure(.conversion, start: start)
+        if let alternateHead, let choice = composition.lastChoice, choice.index == confirmation,
+           choice.completePair, !choice.english, !choice.assembled, !choice.segment, !choice.filtered,
+           case .commit(let word) = result, pendingSelection?.text == word, alternateHead != word,
+           !Self.isSensitive(pinyin.context + alternateHead) {
+            pendingSelection?.rejected = alternateHead
+        }
         if start != nil, result == .refresh, composition.candidates.isEmpty { usage.record(.emptyList) }
         usage.interaction(key, result: result, expanded: composition.expanded, wasExpanded: wasExpanded)
         if usage.active, confirmed, case .commit(let text) = result, Self.isSensitive(pinyin.context + text) {
@@ -317,6 +373,14 @@ let insertion = NSRange(location: NSNotFound, length: 0)
     }
 
     func commitRaw() {
+        if pinyin.isActive, !isolatedSpelling,
+           learningRevision != runtime.learningRevision || sensitiveSequence || client?.secureInput != false {
+            let previous = engine.suppressPersonalization
+            engine.suppressPersonalization = true
+            pinyin.reconvertOriginalSpelling()
+            engine.suppressPersonalization = previous
+        }
+        isolatedSpelling = false
         clearContext()
         cadence = TypingCadence()
         _ = apply(composition.endComposition(), forced: true)
@@ -324,6 +388,7 @@ let insertion = NSRange(location: NSNotFound, length: 0)
 
     func hide() {
         clearContext()
+        cachedScenario = nil
         cadence = TypingCadence()
         interruptedNumber = false
         level = nil
@@ -331,6 +396,7 @@ let insertion = NSRange(location: NSNotFound, length: 0)
     }
 
     private func clearContext() {
+        runtime.endLearning(for: self)
         reverseLearning = nil
         pendingSelection = nil
         usage.resetContext()
@@ -349,7 +415,7 @@ let insertion = NSRange(location: NSNotFound, length: 0)
     // the live marked span before the host replaces it. A prediction has no
     // marked text, so its collapsed insertion point must still be unchanged.
     private func confirmedOffset(in client: any TextClient, verifying: Bool) -> Int? {
-        guard preferences.learningEnabled || runtime.predictor != nil || verifying, !sensitiveSequence else { return nil }
+        guard preferences.learningEnabled || runtime.predictor != nil || verifying, !isolatedSpelling else { return nil }
         let previous = composingAfter ?? anchor
         let revision = panel.revision
         let marked = client.markedSelection
@@ -383,6 +449,7 @@ let insertion = NSRange(location: NSNotFound, length: 0)
             sensitiveSequence = true
             return
         }
+        guard !isolatedSpelling else { clearContext(); return }
         let revision = panel.revision
         let range = client.selection
         guard range.length == 0, range.location != NSNotFound, range.location >= text.utf16.count,
@@ -394,8 +461,10 @@ let insertion = NSRange(location: NSNotFound, length: 0)
             guard let offset, range.location - text.utf16.count == offset else { clearContext(); return }
         }
         if preferences.learningEnabled {
-            let spelling = pendingSelection?.text == text ? pendingSelection?.code : nil
-            reverseLearning = engine.learnConfirmed(input: spelling, text: text, after: pinyin.context)
+            bindPersonalContext()
+            let selection = pendingSelection?.text == text ? pendingSelection : nil
+            reverseLearning = engine.learnConfirmed(input: selection?.code, text: text, after: pinyin.context,
+                                                    rejected: selection?.rejected)
         }
         pinyin.context = String(combined.suffix(48))
         anchor = ContextAnchor(offset: range.location, revision: revision)
@@ -425,6 +494,7 @@ let insertion = NSRange(location: NSNotFound, length: 0)
         guard let anchor, let client, !composition.isActive, preferences.showPredictions else { return }
         guard isAtAnchor else { clearContext(); return }
         let limit = preferences.automaticSizing ? 9 : preferences.pageSize
+        bindPersonalContext()
         let start = usage.active ? DispatchTime.now().uptimeNanoseconds : nil
         var words = pinyin.predictions(after: pinyin.context, limit: limit)
         usage.measure(.prediction, start: start)
@@ -456,8 +526,8 @@ let insertion = NSRange(location: NSNotFound, length: 0)
         }
         guard !Task.isCancelled, self.anchor == anchor, !composition.isActive, preferences.showPredictions else { return }
         let rect = client.caretRect
-        guard Self.usableCaret(rect), let level, self.anchor == anchor, panel.revision == anchor.revision else { return }
-        panel.showPredictions(for: self, words: words, at: rect, clientLevel: level, limit: limit) { [weak self] key in
+        guard let screen = Self.caretScreen(rect), let level, self.anchor == anchor, panel.revision == anchor.revision else { return }
+        panel.showPredictions(for: self, words: words, at: rect, on: screen, clientLevel: level, limit: limit) { [weak self] key in
             guard let self, self.anchor != nil, !self.composition.isActive else { return }
             self.send(key)
         }
@@ -496,15 +566,19 @@ let insertion = NSRange(location: NSNotFound, length: 0)
             return true
         case .commit(let index):
             let text = strip.cells[index].text
+            if index > 0, preferences.learningEnabled, preferences.enhancedLearning,
+               let first = strip.cells.first?.text, first != text, !Self.isSensitive(pinyin.context + first) {
+                pendingSelection = (nil, text, first)
+            }
             if usage.active, Self.isSensitive(pinyin.context + text) { usage.suppress() }
             return apply(.commit(text), confirmed: true, feedback: usage.prediction(index, key: key))
         }
     }
 
-    private static func usableCaret(_ rect: NSRect) -> Bool {
-        rect.origin.x.isFinite && rect.origin.y.isFinite &&
-            rect.width.isFinite && rect.height.isFinite && rect != .zero &&
-            NSScreen.screens.contains(where: { $0.frame.contains(rect.origin) })
+    private static func caretScreen(_ rect: NSRect) -> NSScreen? {
+        guard rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.width.isFinite, rect.height.isFinite, rect != .zero else { return nil }
+        return NSScreen.screens.first { $0.frame.contains(rect.origin) }
     }
 
     private func apply(_ result: InputResult, forced: Bool = false, confirmation: Int? = nil,
@@ -528,10 +602,12 @@ let insertion = NSRange(location: NSNotFound, length: 0)
             lastMarkedCaret = 0
             lastCaret = nil
             composition = pinyin
-            panel.dismiss(for: self, effect: exit, confirmation: confirmation)
             if case .commit(let text) = result {
-                let revision = panel.revision
-                client.insert(text)
+                var revision: UInt64 = 0
+                panel.dismiss(for: self, effect: exit, confirmation: confirmation) { token in
+                    revision = token
+                    client.insert(text)
+                }
                 if confirmed, panel.revision == revision { remember(text, in: client, after: offset) }
                 else { clearContext() }
                 if let feedback, !client.secureInput {
@@ -543,6 +619,7 @@ let insertion = NSRange(location: NSNotFound, length: 0)
                     usage.resetContext()
                 }
             } else {
+                panel.dismiss(for: self, effect: exit, confirmation: confirmation)
                 clearContext()
                 client.mark(NSAttributedString(string: ""), caret: 0)
             }
@@ -561,17 +638,39 @@ let insertion = NSRange(location: NSNotFound, length: 0)
             }
             // A selection-only change leaves the candidate window anchored
             // at the start of the marked text and does not count as typing.
+            var screen: NSScreen?
+            var resolveCaret: (() -> NSRect?)?
             if textChanged {
-                let rect = client.caretRect
-                if Self.usableCaret(rect) { lastCaret = rect }
+                if composition.expanded || !composition.candidates.isEmpty {
+                    // A single screen fixes the available width before IMK
+                    // reports the caret. Coalesce this client round trip with
+                    // presentation. On multiple displays the width itself
+                    // depends on the caret, so resolve it before hit testing.
+                    let displays = NSScreen.screens
+                    if deferPresentation, displays.count == 1, let display = displays.first {
+                        screen = display
+                        resolveCaret = { [weak self] in
+                            guard let self, let client = self.client else { return nil }
+                            let revision = self.panel.revision
+                            let rect = client.caretRect
+                            guard self.panel.revision == revision, Self.caretScreen(rect) != nil else { return nil }
+                            self.lastCaret = rect
+                            return rect
+                        }
+                    } else {
+                        let rect = client.caretRect
+                        screen = Self.caretScreen(rect)
+                        if screen != nil { lastCaret = rect }
+                    }
+                }
                 if level == nil { level = client.clientLevel }
             }
             let change: StripUpdate = textChanged ? cadence.record(at: CACurrentMediaTime()) : .interaction
             panel.show(for: self, session: composition,
                        at: lastCaret ?? NSRect(origin: NSEvent.mouseLocation, size: .zero),
-                       clientLevel: level ?? 0, limit: preferences.automaticSizing ? 9 : preferences.pageSize,
+                       on: screen, clientLevel: level ?? 0, limit: preferences.automaticSizing ? 9 : preferences.pageSize,
                        catalog: engine.catalog, deferPresentation: deferPresentation,
-                       change: change) { [weak self] key in
+                       change: change, resolveCaret: resolveCaret) { [weak self] key in
                 self?.send(key)
             }
             if let previous = composingAfter {

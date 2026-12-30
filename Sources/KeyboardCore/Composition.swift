@@ -212,6 +212,29 @@ public final class Composition {
         refresh(afterDeletion: afterDeletion, caret: nil)
     }
 
+    /// Rebuild an active spelling after a privacy boundary. Even a previously
+    /// resolved prefix may have come from a learned candidate. Restore its keys.
+    public func reconvertOriginalSpelling() {
+        guard isActive, !isWordCompletion else { return }
+        let spelling = original
+        let offset = spelling.count - raw.count
+        let caret = editPoint.map { $0 + offset }
+        raw = spelling
+        selectedParts.removeAll(keepingCapacity: true)
+        incremental?.reset()
+        lastChoice = nil
+        expanded = false
+        if let literalStart {
+            self.literalStart = literalStart + offset
+            editPoint = caret
+            segmentEnd = nil
+            display = raw
+            markedCaret = raw.prefix(caret ?? raw.count).utf16.count
+        } else {
+            _ = refresh(caret: caret)
+        }
+    }
+
     private func refresh(afterDeletion: Bool = false, caret: Int?) -> InputResult {
         guard isActive else { return reset() }
         segmentEnd = nil

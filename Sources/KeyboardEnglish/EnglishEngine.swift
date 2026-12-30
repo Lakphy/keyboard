@@ -33,17 +33,24 @@ public final class EnglishEngine: ConversionEngine {
     public let language = "en"
     public let isWordCompletion = true
     public var dictionary: EnglishDictionary?
-    private var frequent: [String: [String]] = [:]
+    private struct Entry {
+        let text: String
+        let folded: String
+        let preservesCase: Bool
+    }
+    private var frequent: [String: [Entry]] = [:]
+    private var exactWords: [String: String] = [:]
     private static let limit = 30
 
     public init(vocabulary: String) {
-        var seen = Set<String>()
         for token in vocabulary.split(whereSeparator: \.isWhitespace) {
             let word = String(token)
             let key = word.lowercased()
-            guard seen.insert(key).inserted else { continue }
+            guard exactWords[key] == nil else { continue }
+            exactWords[key] = word
+            let entry = Entry(text: word, folded: key, preservesCase: word.contains(where: \.isUppercase))
             for length in 1...min(3, key.count) {
-                frequent[String(key.prefix(length)), default: []].append(word)
+                frequent[String(key.prefix(length)), default: []].append(entry)
             }
         }
     }
@@ -52,7 +59,7 @@ public final class EnglishEngine: ConversionEngine {
     /// matches an actual name (e.g. iP or macO). Leave other Pinyin alone.
     public func recognizesMixedCase(_ spelling: String) -> Bool {
         let key = spelling.prefix(3).lowercased()
-        return frequent[key]?.contains { $0.hasPrefix(spelling) } == true
+        return frequent[key]?.contains { $0.text.hasPrefix(spelling) } == true
     }
 
     public func accepts(_ c: Character, after input: String) -> Bool {
@@ -66,11 +73,11 @@ public final class EnglishEngine: ConversionEngine {
         let capitals = count > 1 && input == input.uppercased()
         var result = [Candidate(input, consumed: count)]
         var seen: Set<String> = [input]
-        func append(_ word: String) {
+        func append(_ word: String, preservesCase: Bool) {
             let text: String
             if capitals {
                 text = word.uppercased()
-            } else if word.contains(where: \.isUppercase) {
+            } else if preservesCase {
                 // Preserve the conventional spelling of brands like macOS.
                 text = word
             } else {
@@ -81,14 +88,14 @@ public final class EnglishEngine: ConversionEngine {
             }
         }
         if let words = frequent[String(prefix.prefix(3))] {
-            for word in words where word.lowercased().hasPrefix(prefix) {
-                append(word)
+            for word in words where word.folded.hasPrefix(prefix) {
+                append(word.text, preservesCase: word.preservesCase)
                 if result.count == Self.limit { break }
             }
         }
         if result.count < Self.limit, let dictionary {
             for word in dictionary.matches(prefix) {
-                append(word)
+                append(word, preservesCase: false)
                 if result.count == Self.limit { break }
             }
         }
@@ -105,16 +112,27 @@ extension EnglishEngine: CandidateMixing {
 
         // The Shift path always offers the literal spelling. Here only
         // real vocabulary hits qualify, and an exact word outranks a prefix.
-        let key = count <= 3 ? input : String(input.prefix(3))
-        var exact: String?
+        // A late exact match must win even if two earlier completions were
+        // already found. Preserve the original byte-length check for names
+        // whose Unicode case mapping changes their encoded size.
+        let exact = exactWords[input].flatMap { $0.utf8.count == count ? $0 : nil }
+        let completionCount = switch primary.match {
+        case .stroke, .full: 0
+        case .preferred: exact == nil ? 1 : 0
+        case .abbreviated, .partial: 1
+        case .fallback, .literalPrefix: exact == nil ? 2 : 1
+        }
         var first: String?
         var second: String?
-        if let words = frequent[key] {
-            for word in words where count <= 3 || word.lowercased().hasPrefix(input) {
-                if word.utf8.count == count { exact = word }
-                else if first == nil { first = word }
-                else if second == nil { second = word }
-                if exact != nil && second != nil { break }
+        if completionCount > 0, let words = frequent[count <= 3 ? input : String(input.prefix(3))] {
+            for word in words where word.text.utf8.count != count && (count <= 3 || word.folded.hasPrefix(input)) {
+                if first == nil {
+                    first = word.text
+                    if completionCount == 1 { break }
+                } else {
+                    second = word.text
+                    break
+                }
             }
         }
 

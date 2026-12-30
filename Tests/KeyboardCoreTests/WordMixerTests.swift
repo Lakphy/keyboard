@@ -3,6 +3,16 @@ import Testing
 @testable import KeyboardPinyin
 
 struct WordMixerTests {
+    @Test func packedMentionsPreserveUnicodeLookup() {
+        for context in ["", "今", "今天今天去北京大学", "北京大学北京", "去，今天", "我去𠮷野家", "今天\u{fe00}"] {
+            let mentions = WordMixer.Mentions(context)
+            for word in ["今天", "天今", "北京", "大学", "野家", "天去北", "北京大学", "今天去北", "大学北京", "今天大学"] {
+                let key = AssociationModel.history(word)
+                #expect(mentions.contains(key, length: word.utf16.count, fallback: context.contains(word)) == context.contains(word))
+            }
+        }
+    }
+
     private let root = URL(filePath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
 

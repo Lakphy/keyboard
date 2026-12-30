@@ -203,16 +203,25 @@ final class WordMemory: @unchecked Sendable {
         guard ids.count >= 4, ids[0] > 0, limit > 0 else { return nil }
         let hidden = data.withUnsafeBytes { encode(ids, bytes: $0) }
         guard hidden.allSatisfy(\.isFinite) else { return nil }
-        let projected = matrix(hidden)
-        if projected == nil { prepare() }
+        // Keep just one owner of the projected buffer when adding bias.
+        // Retaining a second reference here forces a full copy on first write.
+        var logits: [Float]
+        let needsDot: Bool
+        if let projection = matrix(hidden) {
+            logits = projection
+            needsDot = false
+        } else {
+            prepare()
+            logits = [Float](repeating: 0, count: Self.terms)
+            needsDot = true
+        }
         return data.withUnsafeBytes { b in
-            var logits = projected ?? [Float](repeating: 0, count: Self.terms)
             var best = [(index: Int, value: Float)]()
             let k = min(64, limit)
             best.reserveCapacity(k + 1)
             var threshold = -Float.infinity
             for i in 0..<Self.terms {
-                if projected == nil { logits[i] = Self.dot(i, hidden, b) }
+                if needsDot { logits[i] = Self.dot(i, hidden, b) }
                 let v = logits[i] + b.loadUnaligned(fromByteOffset: Self.bias + 4 * i, as: Float.self)
                 guard v.isFinite else { return nil }
                 logits[i] = v

@@ -124,14 +124,30 @@ final class OnlineAdaptation {
         guard row.count >= 2, hasSignal, let top = row.first,
               top.consumed == length, !top.isSupplementary,
               let x = features(context, model) else { return }
-        let indexes = row.indices.prefix(9).filter {
+        // A strong match in the independently verified dictionary tail may
+        // rescue one familiar term. Never displace the first four slots or
+        // move incomplete/supplementary candidates from their positions.
+        let eligible = row.indices.prefix(topics.hasArchive ? 32 : 9).filter {
             row[$0].consumed == length && !row[$0].isSupplementary && row[$0].text.utf16.count == top.text.utf16.count
         }
-        let long = topics.boosts(for: indexes.map { row[$0].text }, after: context, features: x)
+        let long = topics.boosts(for: eligible.map { row[$0].text }, after: context, features: x)
+        let indexes = eligible.prefix { $0 < 9 }
         let scores = indexes.enumerated().map { slot, i in
             max(boost(row[i].text, x), long?[slot] ?? 0) - Float(i)
         }
         let ordered = scores.indices.sorted { scores[$0] > scores[$1] }.map { row[indexes[$0]] }
         for (i, item) in zip(indexes, ordered) { row[i] = item }
+        guard let long, let position = indexes.firstIndex(where: { $0 >= 4 }) else { return }
+        var winner: Int?
+        for i in indexes.count..<eligible.count where long[i] >= 2.3 {
+            if long[i] > (winner.map { long[$0] } ?? 0) { winner = i }
+        }
+        if let winner {
+            let term = row[eligible[winner]]
+            for i in stride(from: winner, to: position, by: -1) {
+                row[eligible[i]] = row[eligible[i - 1]]
+            }
+            row[eligible[position]] = term
+        }
     }
 }

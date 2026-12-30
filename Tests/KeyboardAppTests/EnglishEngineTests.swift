@@ -26,6 +26,38 @@ struct EnglishEngineTests {
         }
     }
 
+    @Test func mixedRowsFindLateExactWordsBeforeTakingOnlyNeededCompletions() {
+        let vocabulary = "swimming SwiftUI swiftest swiftly Swift SWIFT"
+        let local = EnglishEngine(vocabulary: vocabulary)
+        func words(_ input: String, _ match: Conversion.Match) -> [String] {
+            let primary = Conversion(markedText: input, candidates: [Candidate("首", consumed: input.count)],
+                                     match: match)
+            return local.mixing(input: input, primary: primary).candidates.map(\.text)
+        }
+        #expect(words("swif", .fallback) == ["SwiftUI", "swiftest", "首"])
+        #expect(words("swift", .fallback) == ["Swift", "SwiftUI", "首"])
+        #expect(words("swift", .literalPrefix) == ["Swift", "SwiftUI", "首"])
+        #expect(words("swift", .abbreviated) == ["首", "Swift", "SwiftUI"])
+        #expect(words("swif", .partial) == ["首", "SwiftUI"])
+        #expect(words("swift", .preferred) == ["首", "Swift"])
+        #expect(words("swift", .full) == ["首", "Swift"])
+        #expect(words("swif", .stroke) == ["首"])
+    }
+
+    @Test func foldedLookupPreservesUnicodeAndFirstBrandSpelling() {
+        let local = EnglishEngine(vocabulary: "Key key keyboard café Caféteria iPhone IPHONE")
+        let primary = Conversion(markedText: "key", candidates: [], match: .full)
+        // The Kelvin sign lowercases to ASCII, but its original spelling is
+        // longer in UTF-8 and must remain a completion rather than an exact hit.
+        #expect(local.mixing(input: "key", primary: primary).candidates.isEmpty)
+        #expect(local.convert("key").candidates.map(\.text) == ["key", "Key", "keyboard"])
+        #expect(local.convert("CAF").candidates.map(\.text) == ["CAF", "CAFÉ", "CAFÉTERIA"])
+        #expect(local.convert("Caf").candidates.map(\.text) == ["Caf", "Café", "Caféteria"])
+        #expect(local.recognizesMixedCase("iP"))
+        #expect(!local.recognizesMixedCase("IP"))
+        #expect(local.convert("iP").candidates.map(\.text) == ["iP", "iPhone"])
+    }
+
     @Test func localDictionarySupplementsPrioritiesWithoutDuplicates() throws {
         let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }

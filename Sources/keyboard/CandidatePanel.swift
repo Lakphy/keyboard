@@ -326,11 +326,8 @@ private struct CandidateStrip: View {
     // Keep the keyboard's hit map synchronous but present at most one snapshot
     // per main queue turn. A commit before that turn invalidates the snapshot.
     private struct Presentation {
-        let frame: NSRect
         let level: Int
-        let anchor: UnitPoint
-        let expandsUp: Bool
-        let caret: CGRect
+        var caret: CGRect
         let visible: CGRect
         var selection: Int
         let row: Int
@@ -338,6 +335,14 @@ private struct CandidateStrip: View {
         let revision: UInt64
         let layout: CandidateLayout
         var change: StripUpdate
+        var resolveCaret: (() -> NSRect?)?
+        var frame: CGRect { CandidatePosition.frame(size: layout.size, caret: caret, visible: visible) }
+        var expandsUp: Bool { CandidatePosition.above(height: layout.expansionHeight, caret: caret, visible: visible) }
+        var anchor: UnitPoint {
+            let next = frame
+            return UnitPoint(x: min(1, max(0, (caret.minX - next.minX) / max(1, next.width))),
+                             y: next.minY >= caret.maxY ? 1 : 0)
+        }
     }
     private var pending: Presentation?
     private var scheduled = false
@@ -394,21 +399,30 @@ private struct CandidateStrip: View {
         }
     }
 
-    func dismiss(for source: AnyObject, effect: StripExit = .immediate, confirmation: Int? = nil) {
-        guard source === owner else { return }
+    func dismiss(for source: AnyObject, effect: StripExit = .immediate, confirmation: Int? = nil,
+                 deliver: (UInt64) -> Void = { _ in }) {
+        // Retire the hit map before calling into IMK. Window server work and
+        // SwiftUI teardown can wait for the editor to receive the text.
+        guard source === owner else { deliver(revision); return }
         if isDismissing {
-            if effect == .immediate { finishDismissal() }
+            let token = revision
+            deliver(token)
+            if effect == .immediate, token == revision, isDismissing { finishDismissal() }
             return
         }
-        let canDefer = effect != .immediate && isVisible && !isResizing && last?.revision == revision && allowsMotion
-        stopMotion()
+        let mayAnimate = effect != .immediate && !isResizing && last?.revision == revision
         pending = nil
         last = nil
         scrolled = 0
         revision &+= 1
         action = { _ in }
         layout = nil
-        guard canDefer else { finishDismissal(); return }
+        let token = revision
+        deliver(token)
+        // An IMK callback may have started another composition on this panel.
+        guard token == revision, source === owner else { return }
+        stopMotion()
+        guard mayAnimate && isVisible && allowsMotion else { finishDismissal(); return }
 
         // Editing is finished. The old surface can only draw, never pick.
         restoreMousePolicy = ignoresMouseEvents
@@ -480,9 +494,9 @@ private struct CandidateStrip: View {
         dismiss(for: owner)
     }
 
-    func showPredictions(for source: AnyObject, words: [String], at caret: NSRect,
+    func showPredictions(for source: AnyObject, words: [String], at caret: NSRect, on screen: NSScreen? = nil,
                          clientLevel: Int, limit: Int, action: @escaping (InputKey) -> Void) {
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(caret.origin) }) else { return }
+        guard let screen = screen ?? NSScreen.screens.first(where: { $0.frame.contains(caret.origin) }) else { return }
         let visible = screen.visibleFrame.insetBy(dx: 5, dy: 5)
         let suggestions = CandidateLayout(predictions: words, available: visible.width, limit: limit)
         guard suggestions.rows.first?.cells.isEmpty == false else { return }
@@ -503,12 +517,17 @@ private struct CandidateStrip: View {
         present()
     }
 
-    func show(for source: AnyObject, session: Composition, at caret: NSRect, clientLevel: Int,
+    func show(for source: AnyObject, session: Composition, at caret: NSRect, on display: NSScreen? = nil, clientLevel: Int,
               limit: Int, catalog: CharacterCatalog?, deferPresentation: Bool = false,
-              change: StripUpdate = .interaction, action: @escaping (InputKey) -> Void) {
+              change: StripUpdate = .interaction, resolveCaret: (() -> NSRect?)? = nil,
+              action: @escaping (InputKey) -> Void) {
         guard session.expanded || !session.candidates.isEmpty else { dismiss(for: source); return }
-        let screen = NSScreen.screens.first { $0.frame.contains(caret.origin) } ?? NSScreen.main
+        let screen = display ?? NSScreen.screens.first { $0.frame.contains(caret.origin) } ?? NSScreen.main
         guard let visible = screen?.visibleFrame.insetBy(dx: 5, dy: 5) else { return }
+        // Selection or expansion may supersede a spelling before the main
+        // queue drains. Keep that spelling's pending placement, never another
+        // editor's, and still publish the numeric hit map synchronously.
+        let resolver = resolveCaret ?? (owner === source && change == .interaction ? pending?.resolveCaret : nil)
         prepare(for: source, change: change)
         if source !== owner || layout?.isPrediction == true || layout?.revision != session.revision || layout?.isWordCompletion != session.isWordCompletion
             || (layout?.size.width ?? 0) > visible.width {
@@ -522,24 +541,20 @@ private struct CandidateStrip: View {
             first = 0
         }
         queue(at: caret, visible: visible, clientLevel: clientLevel, row: session.rowIndex, selection: session.selection,
-              deferPresentation: deferPresentation, change: change, action: action)
+              deferPresentation: deferPresentation, change: change, resolveCaret: resolver, action: action)
     }
 
     private func queue(at caret: NSRect, visible: NSRect, clientLevel: Int, row: Int, selection: Int,
-                       deferPresentation: Bool, change: StripUpdate, action: @escaping (InputKey) -> Void) {
+                       deferPresentation: Bool, change: StripUpdate, resolveCaret: (() -> NSRect?)? = nil,
+                       action: @escaping (InputKey) -> Void) {
         guard let layout else { return }
         self.action = action
         let nextLevel = max(NSWindow.Level.floating.rawValue, clientLevel + 1)
         first = max(0, min(first, row))
         if row >= first + 5 { first = row - 4 }
-        let next = CandidatePosition.frame(size: layout.size, caret: caret, visible: visible)
-        let anchor = UnitPoint(x: min(1, max(0, (caret.minX - next.minX) / max(1, next.width))),
-                               y: next.minY >= caret.maxY ? 1 : 0)
-        let expandsUp = CandidatePosition.above(height: layout.expansionHeight, caret: caret, visible: visible)
-        pending = Presentation(frame: next, level: nextLevel, anchor: anchor, expandsUp: expandsUp,
-                               caret: caret, visible: visible, selection: selection,
+        pending = Presentation(level: nextLevel, caret: caret, visible: visible, selection: selection,
                                row: row, first: first, revision: revision, layout: layout,
-                               change: change)
+                               change: change, resolveCaret: resolveCaret)
         if !deferPresentation { present(); return }
         guard !scheduled else { return }
         scheduled = true
@@ -550,8 +565,14 @@ private struct CandidateStrip: View {
     }
 
     private func present() {
-        guard let update = pending, update.revision == revision, owner != nil else { return }
+        guard var update = pending, update.revision == revision, owner != nil else { return }
         pending = nil
+        if let resolve = update.resolveCaret {
+            update.resolveCaret = nil
+            if let rect = resolve() { update.caret = rect }
+            // Asking the editor for geometry can reenter IMK.
+            guard pending == nil, update.revision == revision, owner != nil else { return }
+        }
         let next = update.frame
         if level.rawValue != update.level { level = .init(rawValue: update.level) }
         let toggled = last.map { $0.layout.expanded != update.layout.expanded } ?? false
@@ -652,14 +673,15 @@ private struct CandidateStrip: View {
         let oldFrame = change.opening ? change.lower : change.upper
         if liveWeight < 1 {
             departing.alphaValue = change.opacity * (1 - liveWeight)
-            departing.setFrame(oldFrame, display: false)
+            if departing.frame != oldFrame { departing.setFrame(oldFrame, display: false) }
             if !departing.isVisible { departing.orderFrontRegardless() }
         } else {
             discardDepartingPanel()
         }
         // Only the destination owns the hit map. Never block the editor
         // behind an invisible strip while the upper surface folds away.
-        ignoresMouseEvents = initialMousePolicy == true || liveWeight < 0.5
+        let ignore = initialMousePolicy == true || liveWeight < 0.5
+        if ignoresMouseEvents != ignore { ignoresMouseEvents = ignore }
         alphaValue = change.opacity * liveWeight
         applyFrame(change.opening ? change.upper : change.lower)
     }

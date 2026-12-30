@@ -2,10 +2,62 @@ import Foundation
 import OSLog
 import Synchronization
 
+/// A bounded index of eviction priorities. Changes and immediate undo only
+/// repair one heap path, even when a new spelling or suffix fills the store.
+/// Kept out of Codable snapshots and rebuilt once when a file is opened.
+struct MemoryEvictions: Sendable {
+    private struct Item: Sendable {
+        let key: String
+        let priority: UInt64
+        func precedes(_ other: Item) -> Bool {
+            (priority, key) < (other.priority, other.key)
+        }
+    }
+
+    private var heap = [Item]()
+    private var positions = [String: Int]()
+    var oldest: String? { heap.first?.key }
+
+    mutating func update(_ key: String, priority: UInt64?) {
+        var i = positions[key] ?? heap.count
+        if let priority {
+            let item = Item(key: key, priority: priority)
+            if i == heap.count { heap.append(item) } else { heap[i] = item }
+            positions[key] = i
+        } else {
+            guard i < heap.count else { return }
+            positions[key] = nil
+            let last = heap.removeLast()
+            guard i < heap.count else { return }
+            heap[i] = last
+            positions[last.key] = i
+        }
+        while i > 0 {
+            let parent = (i - 1) / 2
+            guard heap[i].precedes(heap[parent]) else { break }
+            swap(i, parent)
+            i = parent
+        }
+        while i * 2 + 1 < heap.count {
+            var child = i * 2 + 1
+            if child + 1 < heap.count, heap[child + 1].precedes(heap[child]) { child += 1 }
+            guard heap[child].precedes(heap[i]) else { break }
+            swap(i, child)
+            i = child
+        }
+    }
+
+    private mutating func swap(_ a: Int, _ b: Int) {
+        heap.swapAt(a, b)
+        positions[heap[a].key] = a
+        positions[heap[b].key] = b
+    }
+}
+
 /// Personal spelling choices. Only explicit confirmations advance the clock.
 /// The engine gates use, so a disabled store need not open its file at all.
 public final class LearningStore: Sendable {
-    private static let capacity = 2_048
+    static let capacity = 8_192
     private static let choicesPerCode = 4
     private static let minimumWeight = 1.0 / 16
     private static let maximumWeight = 4.0
@@ -33,7 +85,12 @@ public final class LearningStore: Sendable {
         private let transition: Int?
 
         private func decay(at now: UInt64) -> Double {
-            exp2(-Double(now - order) / 512)
+            // Preserve the fast initial decay and let repeatedly confirmed
+            // spellings survive a long absence at low confidence. One-off
+            // choices still expire after 2,048 unrelated confirmations.
+            let age = Double(now - order)
+            guard (weight ?? 1) >= 1.8, age > 1024 else { return exp2(-age / 512) }
+            return exp2(-2 - (age - 1024) / 8192)
         }
 
         // Choices age at the same rate between updates. Sort only on
@@ -125,17 +182,23 @@ public final class LearningStore: Sendable {
         var order: UInt64 = 0
         var lastChange: UUID?
         var entries: [String: Entry] = [:]
+        var evictions = MemoryEvictions()
+
+        mutating func set(_ key: String, to entry: Entry?) {
+            entries[key] = entry
+            evictions.update(key, priority: entry?.order)
+        }
 
         mutating func loadIfNeeded(_ url: URL) {
             guard !loaded, active else { return }
             loaded = true
             guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
                   attrs[.type] as? FileAttributeType == .typeRegular,
-                  let bytes = attrs[.size] as? Int, bytes <= 6_000_000,
+                  let bytes = attrs[.size] as? Int, bytes <= 24_000_000,
                   let data = try? Data(contentsOf: url),
                   let saved = try? JSONDecoder().decode([String: Entry].self, from: data),
                   saved.count <= capacity else { return }
-            entries = saved.filter { $0.value.valid(for: $0.key) }
+            for (key, entry) in saved where entry.valid(for: key) { set(key, to: entry) }
             order = entries.values.map(\.order).max() ?? 0
         }
     }
@@ -184,10 +247,13 @@ public final class LearningStore: Sendable {
             let previous = state.entries[input]
             state.lastChange = change
             state.order += 1
-            state.entries[input] = Entry(confirming: text, at: state.order, previous: previous)
-            let evicted = state.entries.count > Self.capacity
-                ? state.entries.min(by: { $0.value.order < $1.value.order }) : nil
-            if let evicted { state.entries.removeValue(forKey: evicted.key) }
+            var evicted: Eviction?
+            if previous == nil, state.entries.count >= Self.capacity,
+               let key = state.evictions.oldest, let old = state.entries[key] {
+                evicted = (key, old)
+                state.set(key, to: nil)
+            }
+            state.set(input, to: Entry(confirming: text, at: state.order, previous: previous))
             let schedule = !state.dirty
             state.dirty = true
             return (previous, evicted, schedule)
@@ -204,8 +270,8 @@ public final class LearningStore: Sendable {
                 guard state.active, state.lastChange == change else { return false }
                 state.lastChange = nil
                 state.order -= 1
-                state.entries[input] = previous
-                if let evicted { state.entries[evicted.key] = evicted.value }
+                state.set(input, to: previous)
+                if let evicted { state.set(evicted.key, to: evicted.value) }
                 state.dirty = true
                 return true
             }

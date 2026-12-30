@@ -32,6 +32,37 @@ struct InitialsRankerTests {
         }
     }
 
+    @Test func streamedFamiliarReadingsIncludePrunedWordsInDirectoryOrder() throws {
+        let root = URL(filePath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appending(path: "Data/Language")
+        let model = try AssociationModel(url: root.appending(path: "contexts.kbl"))
+        let index = try #require(model.initials)
+        let context = "今天下午我想去"
+        for code in ["bj", "sh", "jsj", "zgsj"] {
+            let letters = Array(code.utf8)
+            let group = index.matches(letters, after: context)
+            let memory = ContinuationMemory()
+            // Track every live confirmation. Reconstructing the profile
+            // after the loop would keep only one bounded history bucket.
+            _ = memory.familiarWords()
+            for term in group.suffix(48) {
+                if let word = InitialsIndex.text(term.word, length: letters.count) {
+                    memory.record(after: context, text: word)
+                }
+            }
+            let profile = memory.familiarWords()
+            let wanted = profile.keys(length: letters.count)
+            let key = letters.reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+            let reference = index.readings([key], after: context, wanted: wanted)
+            let collected = InitialsIndex.FamiliarMatches(profile)
+            let list = index.shortlist(letters, after: context, cues: [:], semantic: [:],
+                                       predicate: 0, model: model, familiar: collected)
+            #expect(collected.readings.map(\.word) == reference.map(\.word))
+            #expect(collected.readings.map(\.lift) == reference.map(\.lift))
+            if code == "bj" { #expect(reference.count > list.count) }
+        }
+    }
+
     @Test func filteredReadingsMatchIndependentLookupsAndIgnoreDuplicates() throws {
         let root = URL(filePath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appending(path: "Data/Language")

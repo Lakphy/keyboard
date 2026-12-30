@@ -21,6 +21,8 @@ import KeyboardPreferences
     private let continuationFile: URL
     private let profileFile: URL
     private var persistence: Bool?
+    private var personalization: (enabled: Bool, scenarios: Bool)?
+    private weak var learningOwner: InputSession?
     private(set) var learningRevision: UInt64 = 0
     private var settings: NSWindow?
     private var rebuild: Task<Void, Never>?
@@ -117,16 +119,41 @@ import KeyboardPreferences
 
     func flushLearning() {
         engine.flushAdaptation()
+        engine.flushPersonalization()
         learning.flush()
         engine.continuationMemory?.flush()
+    }
+
+    // Multiple IMK clients share the same engine. Even two fields in the
+    // same application must not form an adjacent pair for term discovery.
+    func bindLearning(to session: InputSession, scenario: InputScenario) {
+        if learningOwner !== session || engine.scenario != scenario {
+            engine.resetPersonalContext()
+            learningOwner = session
+            engine.scenario = scenario
+        }
+    }
+
+    func endLearning(for session: InputSession) {
+        guard learningOwner === session else { return }
+        resetPersonalContext()
+    }
+
+    private func resetPersonalContext() {
+        learningOwner = nil
+        engine.scenario = .general
+        engine.resetPersonalContext()
     }
 
     private func clearLearning() {
         learningRevision &+= 1
         panel.dismissPredictions()
+        resetPersonalContext()
         learning.clear()
         do { try engine.clearAdaptation() }
         catch { preferences.reportLearningError("无法删除本机的跨会话偏好，请检查数据目录的写入权限。") }
+        do { try engine.clearPersonalization() }
+        catch { preferences.reportLearningError("无法删除增强学习或场景记录，请检查数据目录的写入权限。") }
         if let memory = engine.continuationMemory {
             memory.clear()
         } else if let attrs = try? FileManager.default.attributesOfItem(atPath: continuationFile.path),
@@ -160,9 +187,26 @@ import KeyboardPreferences
             do { try engine.configureAdaptation(file: profileFile, persist: preferences.persistTopics) }
             catch { preferences.reportLearningError("已停用跨会话偏好，但无法删除原文件。请检查写入权限后清除学习记录。") }
         }
+        if personalization?.enabled != preferences.enhancedLearning
+            || personalization?.scenarios != preferences.separateScenarios {
+            if personalization != nil {
+                learningRevision &+= 1
+                panel.dismissPredictions()
+                resetPersonalContext()
+            }
+            personalization = (preferences.enhancedLearning, preferences.separateScenarios)
+            do {
+                try engine.configurePersonalization(directory: profileFile.deletingLastPathComponent(),
+                                                    enabled: preferences.enhancedLearning,
+                                                    scenarios: preferences.separateScenarios)
+            } catch {
+                preferences.reportLearningError("无法更新本机的增强学习或场景文件，请检查数据目录的读写权限。")
+            }
+        }
         if engine.learningEnabled != preferences.learningEnabled {
             learningRevision &+= 1
             panel.dismissPredictions()
+            resetPersonalContext()
             // Drain previously confirmed pairs before detaching the writer.
             // While disabled no continuation file is opened or consulted.
             engine.continuationMemory?.flush()

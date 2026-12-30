@@ -158,7 +158,9 @@ struct SentenceDecoderTests {
         let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
         try Lexicon.build(tsv: "zhong guo\t中国\t5000\nzhong\t中\t9000\nguo\t国\t6000", to: file)
-        let current = PinyinEngine(lexicon: try Lexicon(url: file))
+        let indexed = try Lexicon(url: file)
+        #expect(indexed.prefixes != nil)
+        let current = PinyinEngine(lexicon: indexed)
         var data = try Data(contentsOf: file)
         data[data.count - 1] ^= 1
         try data.write(to: file, options: .atomic)
@@ -167,6 +169,23 @@ struct SentenceDecoderTests {
         let other = PinyinEngine(lexicon: legacy)
         for code in ["zhongguo", "zhong'guo", "zg", "zhongg", "zhonggu", "zhognguo", "zhongzhongguo"] {
             #expect(current.convert(code).candidates == other.convert(code).candidates)
+        }
+        // Exercise every deletion position, including edits to the three
+        // prefix letters and nonzero-based slices within a longer sentence.
+        let spelling = Array("zhongguo".utf8)
+        for i in 0...spelling.count {
+            for extra in [UInt8(ascii: "x"), spelling[min(i, spelling.count - 1)]] {
+                var bytes = Array("wo".utf8) + spelling
+                bytes.insert(extra, at: 2 + i)
+                let keys = bytes.dropFirst(2)
+                let hits = indexed.corrections(keys, history: 0, model: nil)
+                let reference = legacy.corrections(keys, history: 0, model: nil)
+                #expect(hits.contains { $0.text == "中国" && ($0.edit == .extra || $0.edit == .repeated) })
+                #expect(hits.elementsEqual(reference) {
+                    $0.text == $1.text && $0.edit == $1.edit && $0.score.bitPattern == $1.score.bitPattern
+                        && $0.frequency == $1.frequency && $0.offset == $1.offset
+                })
+            }
         }
     }
 }

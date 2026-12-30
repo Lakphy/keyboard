@@ -149,7 +149,7 @@ extension Lexicon {
         }
 
         withLookup { lookup in
-            var buffer = [Self.deletionPrefix] + keys
+            var buffer: [UInt8] = [Self.deletionPrefix] + keys
             var options = [Word]()
             func probe(_ key: ArraySlice<UInt8>, limit: Int) {
                 options.removeAll(keepingCapacity: true)
@@ -177,6 +177,11 @@ extension Lexicon {
                 }
                 buffer.swapAt(n - 1, n)
             }
+            // Removing one letter can expose any of the first four bytes
+            // in the three-letter prefix. Only ordinary spelling probes are
+            // covered by the optional length table, never the deletion index.
+            let filter = keys.prefix(4).allSatisfy { (97...122).contains($0) } ? prefixes : nil
+            let shorter: UInt64 = 1 << (n - 2)
             buffer.remove(at: 1)
             for i in 0..<n {
                 if i > 0 { buffer[i] = keys[keys.startIndex + i - 1] }
@@ -199,6 +204,7 @@ extension Lexicon {
                 let left = i > 0 ? buffer[i] : 0
                 let right = i + 1 < n ? buffer[i+1] : 0
                 guard c != left else { continue }
+                if let filter, filter.lengths(buffer, from: 1) & shorter == 0 { continue }
                 probe(buffer.dropFirst(), limit: 4)
                 for word in options where word.match == .exact && word.boundaries != 1 {
                     if c == right { offer(word, .repeated, 1.9) }

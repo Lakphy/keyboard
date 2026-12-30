@@ -12,6 +12,8 @@ public final class PreferenceStore {
         var localQwenEnabled = false
         var learningEnabled = false
         var persistTopics = false
+        var enhancedLearning = false
+        var separateScenarios = false
         var diagnosticsEnabled = true
         var captureChoices = false
 
@@ -28,6 +30,10 @@ public final class PreferenceStore {
             localQwenEnabled = try values.decodeIfPresent(Bool.self, forKey: .localQwenEnabled) ?? false
             learningEnabled = try values.decode(Bool.self, forKey: .learningEnabled)
             persistTopics = try values.decodeIfPresent(Bool.self, forKey: .persistTopics) ?? false
+            enhancedLearning = try values.decodeIfPresent(Bool.self, forKey: .enhancedLearning) ?? false
+            if enhancedLearning {
+                separateScenarios = try values.decodeIfPresent(Bool.self, forKey: .separateScenarios) ?? false
+            }
             if values.contains(.diagnosticsEnabled) {
                 diagnosticsEnabled = try values.decode(Bool.self, forKey: .diagnosticsEnabled)
             }
@@ -110,6 +116,22 @@ public final class PreferenceStore {
         }
     }
 
+    public var enhancedLearning: Bool {
+        get { options.enhancedLearning }
+        set {
+            guard options.learningEnabled || !newValue else { return }
+            set(\.enhancedLearning, newValue)
+        }
+    }
+
+    public var separateScenarios: Bool {
+        get { options.separateScenarios }
+        set {
+            guard (options.learningEnabled && options.enhancedLearning) || !newValue else { return }
+            set(\.separateScenarios, newValue)
+        }
+    }
+
     public func reportLearningError(_ message: String) { errorMessage = message }
 
     public var diagnosticsEnabled: Bool {
@@ -172,6 +194,7 @@ public final class PreferenceStore {
         // A single write and callback prevent capture from outliving the
         // parent switch, even momentarily. Re-enabling requires fresh consent.
         if !updated.diagnosticsEnabled { updated.captureChoices = false }
+        if !updated.enhancedLearning { updated.separateScenarios = false }
         guard updated != options else { return }
         do {
             try Self.save(updated, to: directory.appending(path: "preferences.json"))
@@ -182,6 +205,8 @@ public final class PreferenceStore {
                 || (options.showPredictions && !updated.showPredictions)
                 || (options.learningEnabled && !updated.learningEnabled)
                 || (options.persistTopics && !updated.persistTopics)
+                || (options.enhancedLearning && !updated.enhancedLearning)
+                || (options.separateScenarios && !updated.separateScenarios)
                 || (options.diagnosticsEnabled && !updated.diagnosticsEnabled)
                 || (options.captureChoices && !updated.captureChoices) else {
                 errorMessage = "无法保存设置。\n\(error.localizedDescription)"

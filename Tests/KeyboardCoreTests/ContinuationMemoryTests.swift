@@ -65,6 +65,19 @@ struct ContinuationMemoryTests {
         #expect(memory.predictions(after: "周末", baseline: baseline, limit: 9) == baseline)
     }
 
+    @Test func repeatedUnambiguousLongContextsRetainOnlyASecondarySlot() {
+        let memory = ContinuationMemory(url: file)
+        defer { memory.clear() }
+        for _ in 0..<4 { memory.record(after: "周末准备", text: "骑行") }
+        memory.record(after: "下周计划", text: "远足")
+        for _ in 0..<4_096 { memory.record(after: "讨论项目", text: "进展") }
+        memory.flush()
+        let restored = ContinuationMemory(url: file)
+        #expect(restored.predictions(after: "周末准备", baseline: baseline, limit: 2) == ["徒步", "骑行"])
+        #expect(restored.predictions(after: "明天准备", baseline: baseline, limit: 9) == baseline)
+        #expect(restored.predictions(after: "下周计划", baseline: baseline, limit: 9) == baseline)
+    }
+
     @Test func historySpecificityAndSingleCharacterCommits() {
         let memory = ContinuationMemory()
         memory.record(after: "要去上海", text: "出差")
@@ -154,7 +167,7 @@ struct ContinuationMemoryTests {
     @Test func undoAtCapacityRestoresPrunedSuffixesAndClockAcrossRestart() throws {
         let memory = ContinuationMemory(url: file)
         defer { memory.clear() }
-        for code in 0x4E00..<0x5600 {
+        for code in 0x4E00..<(0x4E00 + ContinuationMemory.capacity) {
             memory.record(after: String(try #require(Unicode.Scalar(code))), text: "提交")
         }
         func snapshot() throws -> NSDictionary {
@@ -165,19 +178,19 @@ struct ContinuationMemoryTests {
         let undo = try #require(memory.learn(after: "准备下班", text: "回家", reversible: true))
         let trimmed = try snapshot()
         let buckets = try #require(trimmed["histories"] as? NSDictionary)
-        #expect(buckets.count < 2_048)
+        #expect(buckets.count == ContinuationMemory.capacity)
         undo()
         let restored = try snapshot()
         #expect(before.isEqual(restored))
         let reopened = ContinuationMemory(url: file)
         #expect(reopened.predictions(after: "准备下班", baseline: [], limit: 1).isEmpty)
-        #expect(reopened.predictions(after: "唿", baseline: [], limit: 1) == ["提交"])
+        #expect(reopened.predictions(after: String(try #require(Unicode.Scalar(0x4DFF + ContinuationMemory.capacity))), baseline: [], limit: 1) == ["提交"])
     }
 
     @Test func persistedHistoryIsBoundedAndDoesNotContainTheOriginalContext() throws {
         let memory = ContinuationMemory(url: file)
         defer { memory.clear() }
-        for code in 0x4E00...0x5650 {
+        for code in 0x4E00...(0x4E50 + ContinuationMemory.capacity) {
             memory.record(after: String(try #require(Unicode.Scalar(code))), text: "提交")
         }
         for word in ["回家", "聚餐", "看书", "出门", "跑步", "散步"] {
@@ -189,7 +202,7 @@ struct ContinuationMemoryTests {
         #expect(!json.contains("下班"))
         let root = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
         let histories = try #require(root["histories"] as? [String: [Any]])
-        #expect(histories.count <= 2_048)
+        #expect(histories.count == ContinuationMemory.capacity)
         #expect(histories.values.allSatisfy { $0.count <= 4 })
         let restored = ContinuationMemory(url: file)
         #expect(restored.predictions(after: "准备下班", baseline: [], limit: 1) == ["散步"])

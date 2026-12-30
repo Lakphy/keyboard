@@ -35,7 +35,18 @@ struct PredictionActionTests {
     var markedSelection = insertion
     var secureInput = false
     var rejectInsert = false
-    var caretRect = NSRect.zero
+    var scenario: InputScenario = .general
+    private(set) var scenarioLookups = 0
+    var inputScenario: InputScenario {
+        scenarioLookups += 1
+        return scenario
+    }
+    var onCaretRead: (() -> Void)?
+    private var rect = NSRect.zero
+    var caretRect: NSRect {
+        get { onCaretRead?(); return rect }
+        set { rect = newValue }
+    }
     let clientLevel = 0
     let followsDigit: Bool? = nil
     private(set) var inserted = ""
@@ -100,6 +111,38 @@ struct PredictionActionTests {
         session = InputSession(client: editor, runtime: runtime)
         let screen = try #require(NSScreen.main)
         editor.caretRect = NSRect(x: screen.frame.midX, y: screen.frame.midY, width: 1, height: 20)
+    }
+
+    @Test func delayedPlacementCoalescesAndCannotResurrectRetiredSpelling() async throws {
+        guard NSScreen.screens.count == 1 else { return }
+        let client = InputSession(client: editor, runtime: runtime, deferPresentation: true)
+        let panel = runtime.panel
+        defer { editor.onCaretRead = nil; client.hide() }
+        var reads = 0
+        editor.onCaretRead = { reads += 1 }
+        for c in "jintian" { client.send(.character(c)) }
+        #expect(reads == 0 && client.composition.visibleDigitCount > 0)
+        client.send(.character("1"))
+        #expect(editor.inserted == "今天")
+        try await Task.sleep(for: .milliseconds(45))
+        #expect(reads == 0 && !panel.isVisible)
+
+        for c in "tian" { client.send(.character(c)) }
+        client.send(.toggleExpansion)
+        let moved = NSRect(x: editor.caretRect.minX - 75, y: editor.caretRect.minY, width: 2, height: 20)
+        editor.caretRect = moved
+        reads = 0
+        try await Task.sleep(for: .milliseconds(60))
+        let visible = try #require(NSScreen.main?.visibleFrame.insetBy(dx: 5, dy: 5))
+        #expect(reads == 1 && panel.isVisible)
+        #expect(panel.frame == CandidatePosition.frame(size: panel.frame.size, caret: moved, visible: visible))
+
+        client.send(.cancel)
+        client.hide()
+        editor.onCaretRead = { [weak client] in client?.hide() }
+        client.send(.character("j"))
+        try await Task.sleep(for: .milliseconds(45))
+        #expect(!panel.isVisible)
     }
 
     private func enableModel() throws {
@@ -302,6 +345,262 @@ extension PredictionSessionTests {
 
     private func learned(after context: String = "今天") -> [String] {
         runtime.engine.continuationMemory?.predictions(after: context, baseline: [], limit: 9) ?? []
+    }
+
+    @Test func onlyKnownBundleIdentifiersMapToBroadScenarios() {
+        #expect(InputScenario.classify("com.apple.MobileSMS") == .chat)
+        #expect(InputScenario.classify("com.tencent.xinWeChat") == .chat)
+        #expect(InputScenario.classify("com.apple.dt.Xcode") == .development)
+        #expect(InputScenario.classify("com.apple.TextEdit") == .document)
+        #expect(InputScenario.classify("com.apple.Safari") == .browser)
+        #expect(InputScenario.classify("com.apple.mail") == .mail)
+        #expect(InputScenario.classify("com.apple.mail.other") == .general)
+        #expect(InputScenario.classify(nil) == .general)
+    }
+
+    @Test func scenariosAreOptInAndBoundToTheActiveInputSession() {
+        defer { cleanup() }
+        let settings = runtime.preferences
+        settings.showPredictions = false
+        editor.scenario = .chat
+        confirm()
+        settings.learningEnabled = true
+        confirm()
+        settings.enhancedLearning = true
+        confirm()
+        #expect(editor.scenarioLookups == 0)
+        settings.separateScenarios = true
+        confirm()
+        #expect(editor.scenarioLookups == 1 && runtime.engine.scenario == .chat)
+        let otherClient = PredictionClient()
+        otherClient.scenario = .development
+        let other = InputSession(client: otherClient, runtime: runtime)
+        defer { other.hide() }
+        type("jintian", into: other)
+        other.send(.space)
+        #expect(otherClient.scenarioLookups == 1 && runtime.engine.scenario == .development)
+        session.hide() // late deactivation from the former client
+        #expect(runtime.engine.scenario == .development)
+        confirm()
+        #expect(runtime.engine.scenario == .chat)
+        #expect(!session.composition.context.contains("今天今天"))
+        settings.learningEnabled = false
+        #expect(runtime.engine.scenario == .general)
+        confirm()
+        #expect(editor.scenarioLookups == 2)
+    }
+
+    @Test func oneSpellingCanLeadWithDifferentWordsInTwoEditors() throws {
+        defer { cleanup() }
+        let settings = runtime.preferences
+        settings.showPredictions = false
+        settings.learningEnabled = true
+        settings.enhancedLearning = true
+        settings.separateScenarios = true
+        editor.scenario = .chat
+        let otherClient = PredictionClient()
+        otherClient.scenario = .development
+        let other = InputSession(client: otherClient, runtime: runtime)
+        defer { other.hide() }
+        for (target, word) in [(session, "田"), (other, "天")] {
+            for _ in 0..<3 {
+                target.hide()
+                type("tian", into: target)
+                let index = try #require(target.composition.candidates.firstIndex { $0.text == word })
+                target.send(.select(index))
+            }
+            target.hide()
+        }
+        // Reload the on-disk model. The latest global preference should not
+        // displace the independently confirmed choice in the chat session.
+        settings.learningEnabled = false
+        settings.learningEnabled = true
+        type("tian")
+        #expect(session.composition.candidates.first?.text == "田")
+        session.send(.cancel)
+        type("tian", into: other)
+        #expect(other.composition.candidates.first?.text == "天")
+    }
+
+    @Test func enhancedFilesRespectRevocationAndClearWhilePaused() {
+        defer { cleanup() }
+        let settings = runtime.preferences
+        settings.showPredictions = false
+        settings.learningEnabled = true
+        settings.enhancedLearning = true
+        settings.separateScenarios = true
+        editor.scenario = .development
+        let base = directory.appending(path: "personal-model.json")
+        let scenes = directory.appending(path: "personal-scenarios.json")
+        func train() {
+            for _ in 0..<4 {
+                session.hide()
+                confirm()
+                type("panyan")
+                session.send(.space)
+            }
+            runtime.flushLearning()
+        }
+        func exists(_ file: URL) -> Bool { FileManager.default.fileExists(atPath: file.path) }
+        train()
+        #expect(exists(base) && exists(scenes))
+        settings.learningEnabled = false
+        settings.separateScenarios = false
+        #expect(exists(base) && !exists(scenes))
+        settings.enhancedLearning = false
+        #expect(!exists(base) && exists(spellingFile))
+        settings.learningEnabled = true
+        settings.enhancedLearning = true
+        train()
+        #expect(exists(base) && !exists(scenes))
+        settings.learningEnabled = false
+        settings.clearLearning?()
+        runtime.flushLearning()
+        #expect(!exists(base) && !exists(scenes) && !exists(spellingFile))
+    }
+
+    @Test func secureInputDoesNotConsultScenarioOrPersonalSpelling() throws {
+        defer { cleanup() }
+        let settings = runtime.preferences
+        settings.learningEnabled = true
+        settings.enhancedLearning = true
+        settings.separateScenarios = true
+        editor.scenario = .document
+        type("tian")
+        let first = try #require(session.composition.candidates.first?.text)
+        let second = try #require(session.composition.candidates.dropFirst().first?.text)
+        session.send(.character("2"))
+        #expect(runtime.engine.convert("tian").candidates.first?.text == second)
+        session.hide()
+        let previous = editor.scenarioLookups
+        editor.secureInput = true
+        type("tian")
+        #expect(session.composition.candidates.first?.text == first)
+        session.send(.space)
+        #expect(editor.scenarioLookups == previous)
+        #expect(!runtime.engine.suppressPersonalization)
+        #expect(runtime.engine.convert("tian").candidates.first?.text == second)
+    }
+
+    private func beginPersonalizedSpelling() throws {
+        runtime.preferences.showPredictions = false
+        runtime.preferences.learningEnabled = true
+        runtime.preferences.enhancedLearning = true
+        type("tian")
+        let index = try #require(session.composition.candidates.firstIndex { $0.text == "田" })
+        session.send(.select(index))
+        session.hide()
+        type("tian")
+        try #require(session.composition.candidates.first?.text == "田")
+    }
+
+    @Test func secureInputStartingDuringSpellingCannotCommitThePersonalizedHead() throws {
+        defer { cleanup() }
+        try beginPersonalizedSpelling()
+        editor.secureInput = true
+        session.send(.space)
+        #expect(editor.inserted == "田天")
+        #expect(runtime.engine.convert("tian").candidates.first?.text == "田")
+        #expect(!runtime.engine.suppressPersonalization)
+    }
+
+    @Test func clearingDuringSpellingDropsTheOldRowAndCannotRelearnIt() throws {
+        defer { cleanup() }
+        try beginPersonalizedSpelling()
+        runtime.preferences.clearLearning?()
+        session.send(.select(0)) // stale click must not select a different word
+        #expect(editor.inserted == "田")
+        #expect(session.composition.raw == "tian")
+        #expect(session.composition.candidates.first?.text == "天")
+        session.send(.space)
+        #expect(editor.inserted == "田天")
+        runtime.flushLearning()
+        #expect(!FileManager.default.fileExists(atPath: spellingFile.path))
+        #expect(!FileManager.default.fileExists(atPath: directory.appending(path: "personal-model.json").path))
+    }
+
+    @Test func pausingLearningDuringSpellingRebuildsBeforeSpaceAndKeepsSavedChoice() throws {
+        defer { cleanup() }
+        try beginPersonalizedSpelling()
+        runtime.preferences.learningEnabled = false
+        session.send(.space)
+        #expect(editor.inserted == "田天")
+        runtime.preferences.learningEnabled = true
+        type("tian")
+        #expect(session.composition.candidates.first?.text == "田")
+    }
+
+    @Test func secureFocusLossRestoresOriginalKeysForAPartialSelection() throws {
+        defer { cleanup() }
+        try beginPersonalizedSpelling()
+        type("jin")
+        let row = session.composition.candidates
+        let index = try #require(row.firstIndex { $0.consumed == 4 && $0.text == "田" })
+        session.send(.select(index))
+        try #require(session.composition.raw == "jin")
+        editor.secureInput = true
+        session.commitRaw()
+        #expect(editor.inserted == "田tianjin")
+    }
+
+    private struct FeedbackSnapshot: Decodable {
+        struct Item: Decodable {
+            let word: String
+            let mass: Double
+        }
+        let pages: [[String: [Item]]]
+        var items: [Item] { pages.flatMap { $0.values }.flatMap { $0 } }
+    }
+
+    @Test func enhancedFeedbackRequiresConfirmedAlternativesEvenWithoutDiagnostics() throws {
+        defer { cleanup() }
+        let settings = runtime.preferences
+        settings.diagnosticsEnabled = false
+        settings.learningEnabled = true
+        settings.enhancedLearning = true
+        let file = directory.appending(path: "personal-model.json")
+        editor.rejectInsert = true
+        type("tian")
+        session.send(.select(1))
+        runtime.flushLearning()
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        editor.rejectInsert = false
+        type("tian")
+        let first = try #require(session.composition.candidates.first?.text)
+        let second = try #require(session.composition.candidates.dropFirst().first?.text)
+        session.send(.character("2"))
+        runtime.flushLearning()
+        let items = try JSONDecoder().decode(FeedbackSnapshot.self, from: Data(contentsOf: file)).items
+        #expect(items.contains { $0.word == first && $0.mass < 0 })
+        #expect(items.contains { $0.word == second && $0.mass > 0 })
+        #expect(!session.send(.backspace))
+        runtime.flushLearning()
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @Test func onlyAnAcceptedContinuationCanRejectTheCurrentHead() async throws {
+        defer { cleanup() }
+        try enableModel()
+        let settings = runtime.preferences
+        settings.diagnosticsEnabled = false
+        settings.learningEnabled = true
+        settings.enhancedLearning = true
+        let file = directory.appending(path: "personal-model.json")
+        func items() throws -> [FeedbackSnapshot.Item] {
+            runtime.flushLearning()
+            return try JSONDecoder().decode(FeedbackSnapshot.self, from: Data(contentsOf: file)).items
+        }
+        let words = try await offer()
+        try #require(words.count >= 2)
+        #expect(try tab())
+        #expect(session.send(.move(1)))
+        #expect(!(try items()).contains { $0.mass < 0 })
+        #expect(session.send(.space))
+        let accepted = try items()
+        #expect(accepted.contains { $0.word == words[0] && $0.mass < 0 })
+        #expect(accepted.contains { $0.word == words[1] && $0.mass > 0 })
+        #expect(!session.send(.backspace))
+        #expect(!(try items()).contains { $0.mass < 0 })
     }
 
     @Test func defaultOffPersistsOnlyOptedInPairsAndClearsEvenWhileDisabled() {

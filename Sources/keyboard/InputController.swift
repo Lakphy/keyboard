@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import InputMethodKit
+import KeyboardPinyin
 
 /// IMK delivers controller callbacks on the application's main run loop.
 /// Keep the legacy Objective-C protocol boundary separate from the UI model.
@@ -80,6 +81,9 @@ final class KeyboardInputController: IMKInputController, TextClient {
     @MainActor var selection: NSRange { client()?.selectedRange() ?? insertion }
     @MainActor var markedSelection: NSRange { client()?.markedRange() ?? insertion }
     @MainActor var secureInput: Bool { IsSecureEventInputEnabled() }
+    @MainActor var inputScenario: InputScenario {
+        InputScenario.classify(client()?.bundleIdentifier())
+    }
     @MainActor var clientLevel: Int { Int(client()?.windowLevel() ?? 0) }
     @MainActor var followsDigit: Bool? {
         guard let input = client() else { return nil }

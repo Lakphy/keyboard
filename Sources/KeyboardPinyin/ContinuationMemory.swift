@@ -6,7 +6,7 @@ import Synchronization
 /// Optional local continuation cache. The caller decides which commits are eligible.
 /// Histories are salted digests. The selected short words are stored in clear text.
 public final class ContinuationMemory: Sendable {
-    private static let capacity = 2_048
+    static let capacity = 16_384
     private static let choicesPerKey = 4
 
     fileprivate struct Choice: Codable, Sendable {
@@ -56,7 +56,7 @@ public final class ContinuationMemory: Sendable {
             }
         }
 
-        mutating func record(_ text: String, keys: [String], undo: inout Receipt?) {
+        mutating func record(_ text: String, keys: [String]) {
             step += 1
             for (depth, key) in keys.enumerated() {
                 var choices = histories[key] ?? []
@@ -78,15 +78,6 @@ public final class ContinuationMemory: Sendable {
                 }
                 histories[key] = choices
             }
-            if histories.count > capacity {
-                // Trim in batches, keeping recently reinforced histories.
-                let cutoff = histories.values.map { $0[0].step }.sorted()[capacity / 8 - 1]
-                histories = histories.filter { key, row in
-                    guard row[0].step <= cutoff else { return true }
-                    undo?.histories.append((key, row))
-                    return false
-                }
-            }
         }
 
         func predictions(after context: String, baseline: [String], topics: [UInt64: Topic]) -> [String] {
@@ -101,7 +92,15 @@ public final class ContinuationMemory: Sendable {
                     ($0.strength(at: step), $0.step) > ($1.strength(at: step), $1.step)
                 }
                 for (index, choice) in ranked.enumerated() {
-                    let evidence = choice.strength(at: step)
+                    var evidence = choice.strength(at: step)
+                    // A repeated, unambiguous long context can recover an old
+                    // word below the first slot. Never extend a partial match,
+                    // a contested history, or the lifetime of single-use words.
+                    if depth == 0, keys.count >= 3, ranked.count == 1,
+                       choice.directEvidence >= 2.8, choice.direct {
+                        let aged = choice.directEvidence * exp2(-Double(step - choice.step) / 2048)
+                        evidence = max(evidence, min(0.85, aged))
+                    }
                     // A shared final character alone is a particularly noisy backoff.
                     let exact = depth == 0 && choice.direct
                     if !exact && depth == keys.count - 1 &&
@@ -148,7 +147,7 @@ public final class ContinuationMemory: Sendable {
         static func load(_ url: URL) -> Self? {
             guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
                   attrs[.type] as? FileAttributeType == .typeRegular,
-                  let bytes = attrs[.size] as? Int, bytes <= 2_000_000,
+                  let bytes = attrs[.size] as? Int, bytes <= 16_000_000,
                   let data = try? Data(contentsOf: url),
                   let saved = try? JSONDecoder().decode(Self.self, from: data),
                   saved.version == 1, UUID(uuidString: saved.salt) != nil,
@@ -211,6 +210,7 @@ public final class ContinuationMemory: Sendable {
             }
         }
         private var hits = [UInt64: Hit]()
+        private var filter = TermFilter()
         private var step = 0
         var isEmpty: Bool { hits.isEmpty }
 
@@ -221,6 +221,7 @@ public final class ContinuationMemory: Sendable {
             guard key > 65535 else { return }
             let revised = (hits[key]?.weight(at: now) ?? 0) + support
             hits[key] = Hit(last: now, strength: min(10, revised))
+            filter.insert(key)
             trimIfNeeded()
         }
 
@@ -231,6 +232,8 @@ public final class ContinuationMemory: Sendable {
                     return a != b ? a > b : $0.key < $1.key
                 }.prefix(256)
                 hits = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+                filter = TermFilter()
+                for key in hits.keys { filter.insert(key) }
             }
         }
 
@@ -246,13 +249,14 @@ public final class ContinuationMemory: Sendable {
                     let last = max(old?.last ?? 0, item.step)
                     let total = min(10, (old?.weight(at: last) ?? 0) + item.directEvidence * item.decay(at: last))
                     hits[key] = Hit(last: last, strength: total)
+                    filter.insert(key)
                 }
             }
             trimIfNeeded()
         }
 
         func strength(_ key: UInt64) -> Float {
-            guard let hit = hits[key], step - hit.last <= 1024 else { return 0 }
+            guard filter.mayContain(key), let hit = hits[key], step - hit.last <= 1024 else { return 0 }
             return Float(hit.weight(at: step))
         }
 
@@ -292,6 +296,29 @@ public final class ContinuationMemory: Sendable {
 
     private struct State: Sendable {
         var snapshot: Snapshot
+        private var evictions = MemoryEvictions()
+
+        init(snapshot: Snapshot) {
+            self.snapshot = snapshot
+            for (key, row) in snapshot.histories {
+                evictions.update(key, priority: UInt64(row[0].step))
+            }
+        }
+
+        mutating func record(_ text: String, keys: [String], undo: inout Receipt?) {
+            snapshot.record(text, keys: keys)
+            for key in keys { evictions.update(key, priority: UInt64(snapshot.step)) }
+            while snapshot.histories.count > capacity, let oldest = evictions.oldest {
+                undo?.histories.append((oldest, snapshot.histories[oldest]))
+                restore(oldest, row: nil)
+            }
+        }
+
+        mutating func restore(_ key: String, row: [Choice]?) {
+            snapshot.histories[key] = row
+            evictions.update(key, priority: row.map { UInt64($0[0].step) })
+        }
+
         var familiar: Familiar?
         var lastChange: UUID?
         var dirty = false
@@ -344,7 +371,7 @@ public final class ContinuationMemory: Sendable {
             var undo = reversible ? Receipt(histories: keys.map { ($0, state.snapshot.histories[$0]) },
                                             topics: [(term, state.topics[term])], familiar: state.familiar) : nil
             state.lastChange = change
-            state.snapshot.record(text, keys: keys, undo: &undo)
+            state.record(text, keys: keys, undo: &undo)
             state.familiar?.observe(text, at: state.snapshot.step)
             state.noteTopic(text, undo: &undo)
             let save = url != nil && !state.dirty
@@ -360,7 +387,7 @@ public final class ContinuationMemory: Sendable {
                 guard state.lastChange == change else { return false }
                 state.lastChange = nil
                 state.snapshot.step -= 1
-                for (key, row) in undo.histories { state.snapshot.histories[key] = row }
+                for (key, row) in undo.histories { state.restore(key, row: row) }
                 for (key, topic) in undo.topics { state.topics[key] = topic }
                 if state.familiar != nil { state.familiar = undo.familiar }
                 state.dirty = self.url != nil

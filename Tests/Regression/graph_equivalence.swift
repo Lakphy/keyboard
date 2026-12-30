@@ -3,6 +3,7 @@
 // xcrun swiftc -swift-version 6 -O -I "$d" "$d/KeyboardCore.o" "$d/KeyboardPinyin.o" \
 //   Tests/Regression/graph_equivalence.swift -o build/weighted/graph_equivalence
 // build/weighted/graph_equivalence build/v10/frozen
+// Add -D TRACE when compiling two revisions to compare their full stdout.
 //
 // Synthetic inputs only. No host text, user dictionary, logs or learned data.
 import Foundation
@@ -45,6 +46,11 @@ var edits = 0, longEdits = 0, predictions = 0
     let cached = session.convert(text, preceding: prefix, afterDeletion: deleting)
     precondition(fresh.candidates == cached.candidates && fresh.markedText == cached.markedText
         && fresh.match == cached.match, "Mismatch at edit \(edits)")
+    #if TRACE
+    print(fresh.match, fresh.markedText, fresh.candidates.map {
+        "\($0.consumed)/\($0.isSupplementary ? 1 : 0)/\($0.text)"
+    }.joined(separator: "\t"))
+    #endif
     edits += 1
     if prefix.utf8.count > 36 { longEdits += 1 }
 }
@@ -76,6 +82,9 @@ for paragraph in longContexts {
         let expected = engine.predictions(after: prefix, limit: 9)
         precondition(expected == session.predictions(after: prefix, limit: 9),
                      "Mismatch at continuation \(predictions)")
+        #if TRACE
+        print(expected.joined(separator: "\t"))
+        #endif
         predictions += 1
         for code in ["b", "bj", "bej", "js", "jsj", "shurufa", "shurufack"] {
             compare(code, after: prefix)

@@ -100,7 +100,7 @@ extension PinyinEngine {
         let longer = n < 4 && !keys.contains { "aeiouv".utf8.contains($0) }
         guard longer || n >= 3 else { return }
         let options = lexicon.completions(keys, longer: longer, context: context, history: history,
-                                          model: model, memory: learningEnabled ? continuationMemory : nil)
+                                          model: model, memory: usesLearning ? continuationMemory : nil)
         guard let first = options.first else { return }
         let certain = first.lift >= 3 || first.score >= 13
         // A valid syllable may also be two initials with a partially typed

@@ -48,13 +48,12 @@ extension Lexicon {
         }
         InitialsDomains.boost(&cues, history: history, predicate: 0)
         guard let index = model.initials else { return [] }
-        let words = index.matches(letters, after: context)
         var choice: String?
         var best = -Double.infinity
-        for word in words {
+        index.forEachMatch(letters, after: context) { word, _ in
             let contextual = word.prior + word.lift
             let cue = cues[word.word]
-            guard cue != nil || (word.lift >= 3.5 && contextual >= 14) else { continue }
+            guard cue != nil || (word.lift >= 3.5 && contextual >= 14) else { return }
             let value = (cue ?? 0) + Double(contextual)
             if value > best, let text = InitialsIndex.text(word.word, length: letters.count) {
                 best = value
@@ -104,7 +103,8 @@ extension Lexicon {
     func rankInitials(_ letters: [UInt8], words: [Word], after context: String, history: UInt64,
                       model: AssociationModel, minimumScore: Double? = nil,
                       sentencePrior: (key: UInt64, weight: Double)? = nil,
-                      cachedEvidence: [UInt64: Double]? = nil) -> [String] {
+                      cachedEvidence: [UInt64: Double]? = nil,
+                      familiar: InitialsIndex.FamiliarMatches? = nil) -> [String] {
         let count = letters.count
         let mask = (UInt64(1) << count) - 1
         let length = min(count, 4)
@@ -118,7 +118,7 @@ extension Lexicon {
             let expand = minimumScore == nil && sentencePrior == nil && history >> 48 != 0
                 && index.grammar?.hasTopics == true
             var top = index.shortlist(letters, after: context, cues: cues, semantic: semantic,
-                                      predicate: predicate, model: model, expand: expand)
+                                      predicate: predicate, model: model, expand: expand, familiar: familiar)
             if let minimumScore, (top.first?.score ?? 0) < minimumScore { return [] }
             // Thresholded requests belong to the sentence decoder, a learned
             // spelling or a competing single syllable. Keep their existing order.

@@ -80,6 +80,28 @@ struct CandidateMotionTests {
         #expect(opening.advance(to: 1.35) == grid)
     }
 
+    @MainActor @Test func insertCallbackCanReplaceTheRetiredPanel() throws {
+        _ = NSApplication.shared
+        let panel = CandidatePanel()
+        panel.alphaValue = 0.001
+        panel.ignoresMouseEvents = true
+        let a = NSObject(), b = NSObject()
+        defer { panel.dismiss(for: b) }
+        let origin = try #require(NSScreen.main?.visibleFrame.origin)
+        let rect = CGRect(x: origin.x + 100, y: origin.y + 150, width: 2, height: 20)
+        panel.showPredictions(for: a, words: ["今天"], at: rect, clientLevel: 0, limit: 9) { _ in }
+        #expect(panel.predictions(for: a) != nil)
+        var deliveries = 0
+        panel.dismiss(for: a) { token in
+            deliveries += 1
+            #expect(panel.revision == token && panel.predictions(for: a) == nil)
+            panel.showPredictions(for: b, words: ["明天"], at: rect, clientLevel: 0, limit: 9) { _ in }
+        }
+        panel.dismiss(for: a) { _ in deliveries += 1 }
+        #expect(deliveries == 2)
+        #expect(panel.predictions(for: b)?.cells.first?.text == "明天")
+    }
+
     @MainActor @Test func exitCannotHideTheNextWordOrStealItsInput() async throws {
         _ = NSApplication.shared
         let file = URL.temporaryDirectory.appending(path: UUID().uuidString)

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import KeyboardCore
 @testable import KeyboardPinyin
@@ -28,6 +29,76 @@ struct TopicProfileTests {
         var words = ["背景", "北京", "笔记"]
         memory.rerank(&words, after: context, model: model)
         return words
+    }
+
+    @Test func archivedEvidenceRecoversOneCompleteTailReadingWithoutMovingProtectedSlots() throws {
+        let store = try Store()
+        let memory = store.open()
+        for term in ["北京", "北极"] {
+            for _ in 0..<2 { _ = memory.learn(text: term, after: travel) }
+        }
+        memory.flush()
+        let restored = store.open()
+        var candidates = ["背景", "编辑", "比较", "笔记", "白酒", "报价", "搬家", "班级", "布局", "北京", "北极"]
+            .map { Candidate($0, consumed: 2) }
+        candidates[4] = Candidate("补充", consumed: 2, isSupplementary: true)
+        candidates[6] = Candidate("半词", consumed: 1)
+        let before = candidates
+        restored.rerank(&candidates, length: 2, after: design)
+        #expect(candidates == before)
+        restored.rerank(&candidates, length: 2, after: travel)
+        #expect(candidates.prefix(5) == before.prefix(5))
+        #expect(candidates[5].text == "北京")
+        #expect(candidates[6] == before[6])
+        #expect(candidates.last?.text == "北极")
+        #expect(candidates.map(\.text).sorted() == before.map(\.text).sorted())
+    }
+
+    @Test func relatedEmbeddingsCanBridgeParaphrasesButConflictingCuesVetoTheMatch() {
+        var center = [Float](repeating: 0, count: 64)
+        let third = 1 / sqrtf(3)
+        center[0] = third
+        center[16] = third
+        center[40] = third
+        let cluster = TopicProfiles.Cluster(day: 1, support: 3, features: center)
+        var query = center
+        query[16] *= 0.84
+        query[17] = sqrtf(third * third - query[16] * query[16])
+        query[40] *= 0.12
+        query[41] = sqrtf(third * third - query[40] * query[40])
+        #expect(cluster.similarity(query) > 0.75)
+        query = center
+        query[1] = third
+        query[0] = 0
+        #expect(cluster.similarity(query) == 0)
+    }
+
+    @Test func digestIndexMatchesPersistedKeysAcrossWordLengthsUndoAndExpiry() throws {
+        let store = try Store()
+        let model = store.open()
+        let words = ["北京", "旅行社", "订票助手", "上海火车站", "国际机场航班"]
+        let probes = ["首", "abc", "临时的七个汉字"] + words.reversed() + words
+        for word in words {
+            for _ in 0..<2 { _ = model.learn(text: word, after: travel) }
+        }
+        model.flush()
+        let snapshot = try store.snapshot()
+        let keys = words.map { word in
+            Data(SHA256.hash(data: Data((snapshot.salt + word).utf8)).prefix(16)).base64EncodedString()
+        }
+        #expect(Set(keys) == Set(snapshot.profiles.keys))
+        let reopened = store.open()
+        let expected = model.topicScores(for: probes, after: travel, model: nil)
+        #expect(Set(expected.keys) == Set(words))
+        #expect(reopened.topicScores(for: probes, after: travel, model: nil) == expected)
+        _ = reopened.learn(text: "回程", after: travel)
+        let undo = try #require(reopened.learn(text: "回程", after: travel))
+        #expect(!reopened.topicScores(for: ["回程"], after: travel, model: nil).isEmpty)
+        undo()
+        #expect(reopened.topicScores(for: ["回程"], after: travel, model: nil).isEmpty)
+        store.day += 30
+        #expect(reopened.topicScores(for: probes, after: travel, model: nil).isEmpty)
+        reopened.flush()
     }
 
     @Test func persistentScoresCanRecoverWordsBeforeTheFinalCut() throws {
@@ -154,7 +225,7 @@ struct TopicProfileTests {
         for _ in 0..<2 { _ = unavailable.learn(text: "北京", after: design) }
         unavailable.flush()
         #expect(try Data(contentsOf: store.url) == data)
-        for invalid in [Data("{}".utf8), Data(#"{"version":42}"#.utf8), Data(repeating: 1, count: 270_000)] {
+        for invalid in [Data("{}".utf8), Data(#"{"version":42}"#.utf8), Data(repeating: 1, count: 2 * 1024 * 1024 + 1)] {
             try invalid.write(to: store.url)
             let ignored = store.open(model)
             for _ in 0..<2 { _ = ignored.learn(text: "北京", after: travel, model: model) }
@@ -169,20 +240,20 @@ struct TopicProfileTests {
         let a = try Store(), b = try Store()
         for store in [a, b] {
             let memory = store.open()
-            for n in 0...260 {
+            for n in 0..<(TopicProfiles.capacity + 5) {
                 let term = "词" + String(Unicode.Scalar(0x4e00 + n)!)
                 for _ in 0..<2 { _ = memory.learn(text: term, after: travel) }
             }
             memory.flush()
             let before = try store.snapshot()
-            #expect(before.profiles.count == 256)
+            #expect(before.profiles.count == TopicProfiles.capacity)
             for n in 0..<20 {
                 _ = memory.learn(text: "字" + String(Unicode.Scalar(0x4e00 + n)!), after: travel)
             }
             memory.flush()
             let after = try store.snapshot()
             #expect(Set(before.profiles.keys) == Set(after.profiles.keys))
-            #expect(try Data(contentsOf: store.url).count < 256 * 1024)
+            #expect(try Data(contentsOf: store.url).count < 2 * 1024 * 1024)
         }
         let first = try a.snapshot()
         let second = try b.snapshot()
@@ -193,7 +264,7 @@ struct TopicProfileTests {
     @Test func interruptedRepeatsCanEnterAFullStoreAndBeUndone() throws {
         let store = try Store()
         let memory = store.open()
-        for i in 0..<256 {
+        for i in 0..<TopicProfiles.capacity {
             let term = "词" + String(Unicode.Scalar(0x4e00 + i)!)
             for _ in 0..<2 { _ = memory.learn(text: term, after: travel) }
         }

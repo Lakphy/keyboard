@@ -16,6 +16,7 @@ import KeyboardPreferences
         #expect(store.showPredictions)
         #expect(!store.localQwenEnabled)
         #expect(!store.persistTopics)
+        #expect(!store.enhancedLearning && !store.separateScenarios)
         store.showPredictions = false
         let restored = PreferenceStore(directory: directory)
         #expect(!restored.showPredictions)
@@ -73,5 +74,64 @@ import KeyboardPreferences
         #expect(loaded.persistTopics)
         loaded.persistTopics = false
         #expect(!PreferenceStore(directory: directory).persistTopics)
+    }
+
+    @Test func enhancedLearningAndScenariosRequireIndependentConsent() {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PreferenceStore(directory: directory)
+        store.enhancedLearning = true
+        store.separateScenarios = true
+        #expect(!store.enhancedLearning && !store.separateScenarios)
+        store.learningEnabled = true
+        store.separateScenarios = true
+        store.enhancedLearning = true
+        #expect(!store.separateScenarios && !store.persistTopics)
+        store.separateScenarios = true
+        store.learningEnabled = false
+        let paused = PreferenceStore(directory: directory)
+        #expect(!paused.learningEnabled && paused.enhancedLearning && paused.separateScenarios)
+        paused.separateScenarios = false
+        paused.separateScenarios = true
+        #expect(!paused.separateScenarios)
+        paused.learningEnabled = true
+        paused.separateScenarios = true
+        var changes = 0
+        paused.onChange = { changes += 1 }
+        paused.enhancedLearning = false
+        #expect(changes == 1 && !paused.separateScenarios)
+        paused.enhancedLearning = true
+        #expect(!PreferenceStore(directory: directory).separateScenarios)
+    }
+
+    @Test func enhancedLearningFailsClosedOnWriteErrors() throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PreferenceStore(directory: directory)
+        store.learningEnabled = true
+        store.enhancedLearning = true
+        store.separateScenarios = true
+        try FileManager.default.removeItem(at: directory)
+        try Data().write(to: directory)
+        var changes = 0
+        store.onChange = { changes += 1 }
+        store.separateScenarios = false
+        store.separateScenarios = true
+        #expect(!store.separateScenarios && changes == 1)
+        store.enhancedLearning = false
+        store.enhancedLearning = true
+        #expect(!store.enhancedLearning && changes == 2)
+    }
+
+    @Test func malformedScenarioGrantCannotBeReactivatedByEnablingLearning() throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data("""
+        {"pageSize":7,"chinesePunctuation":true,"learningEnabled":true,"separateScenarios":true}
+        """.utf8).write(to: directory.appending(path: "preferences.json"))
+        let store = PreferenceStore(directory: directory)
+        store.enhancedLearning = true
+        #expect(!store.separateScenarios)
     }
 }

@@ -5,7 +5,7 @@ import Foundation
 /// learned centroids. Only repeated, similar confirmations reach disk.
 /// State belongs to the same serialized engine as OnlineAdaptation.
 final class TopicProfiles {
-    static let capacity = 256
+    static let capacity = 2_048
     static let lifetime = 30
     private static let width = 64
 
@@ -27,9 +27,27 @@ final class TopicProfiles {
 
         func similarity(_ x: [Float]) -> Float {
             center.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
-                var sum: Float = 0
-                for i in x.indices { sum += (Float(bytes[i]) - 64) * x[i] }
-                return min(1, sum / 63)
+                // The three channels are independently normalized before
+                // quantization. Separate them so unrelated domains cannot
+                // win just because the same sentence ending was repeated.
+                func dot(_ range: Range<Int>) -> Float {
+                    var result: Float = 0
+                    for i in range { result += (Float(bytes[i]) - 64) * x[i] }
+                    return result / 63
+                }
+                let cue = dot(0..<16)
+                if cue == 0, x.prefix(16).contains(where: { $0 > 0 }),
+                   bytes.prefix(16).contains(where: { $0 > 64 }) { return 0 }
+                let semantic = dot(16..<40)
+                let lexical = dot(40..<64)
+                let direct = cue + semantic + lexical
+                // With all three channels active their maximum contribution
+                // is 1/3 each. Allow a paraphrase with a strong shared cue,
+                // aligned model embeddings and limited bigram overlap.
+                if cue >= 0.28, semantic >= 0.25, lexical >= 0.03 {
+                    return min(1, max(direct, cue + 1.55 * semantic + 0.45 * lexical))
+                }
+                return min(1, direct)
             }
         }
 
@@ -46,13 +64,52 @@ final class TopicProfiles {
         let version: Int
         let model: String
         let salt: String
-        var profiles: [String: [Cluster]]
+        // Stage immutable snapshots for the writer with bounded copy-on-write
+        // costs on the input thread. The file remains a single v1 dictionary.
+        private struct Table: Codable, Sendable {
+            private var pages = Array(repeating: [String: [Cluster]](), count: 64)
+            private(set) var count = 0
+
+            init() {}
+            init(_ rows: [String: [Cluster]]) {
+                for (key, groups) in rows { self[key] = groups }
+            }
+            init(from decoder: Decoder) throws {
+                self.init(try [String: [Cluster]](from: decoder))
+            }
+            func encode(to encoder: Encoder) throws { try flat.encode(to: encoder) }
+            var flat: [String: [Cluster]] {
+                var result = [String: [Cluster]](minimumCapacity: count)
+                for page in pages { for (key, groups) in page { result[key] = groups } }
+                return result
+            }
+            subscript(_ key: String) -> [Cluster]? {
+                get { pages[key.hashValue & 63][key] }
+                set {
+                    let index = key.hashValue & 63
+                    if let newValue {
+                        if pages[index].updateValue(newValue, forKey: key) == nil { count += 1 }
+                    } else if pages[index].removeValue(forKey: key) != nil { count -= 1 }
+                }
+            }
+        }
+
+        private enum CodingKeys: String, CodingKey { case version, model, salt, table = "profiles" }
+        private var table = Table()
+        var count: Int { table.count }
+        var profiles: [String: [Cluster]] {
+            get { table.flat }
+            set { table = Table(newValue) }
+        }
+        subscript(_ key: String) -> [Cluster]? {
+            get { table[key] }
+            set { table[key] = newValue }
+        }
 
         init(model: String) {
             version = 1
             self.model = model
             salt = UUID().uuidString
-            profiles = [:]
         }
 
         func confirmed() -> Self {
@@ -65,7 +122,7 @@ final class TopicProfiles {
         }
 
         var valid: Bool {
-            guard version == 1, UUID(uuidString: salt) != nil, profiles.count <= capacity else { return false }
+            guard version == 1, UUID(uuidString: salt) != nil, count <= capacity else { return false }
             return profiles.allSatisfy { key, groups in
                 key.utf8.count == 24 && Data(base64Encoded: key)?.count == 16 &&
                 (1...3).contains(groups.count) && groups.allSatisfy { group in
@@ -89,7 +146,35 @@ final class TopicProfiles {
     // live in memory only and cannot displace a confirmed word on first use.
     private var pending: [(key: String, cluster: Cluster)] = []
     private var projections = [UInt8]()
-    var count: Int { snapshot.profiles.count }
+    private var evictions = MemoryEvictions()
+    // An exact index of the same 16 digest bytes as the persisted keys.
+    // No candidate text or reversible word IDs are retained. Only confirmed
+    // groups need a lookup entry, while the snapshot also holds probation.
+    private typealias DigestID = SIMD2<UInt64>
+    private var confirmed = [DigestID: [Cluster]]()
+    var count: Int { snapshot.count }
+    var hasArchive: Bool { !confirmed.isEmpty }
+
+    private func index(_ id: String, groups: [Cluster]?) {
+        guard file != nil else { return }
+        let priority = groups.map { groups in
+            let day = UInt64(groups.map(\.day).max() ?? 0)
+            let support = UInt64(groups.map(\.support).max() ?? 0)
+            return (support > 1 ? (UInt64(1) << 63) : 0) | (day << 4) | support
+        }
+        evictions.update(id, priority: priority)
+        // A noncanonical key could never match key(_:) in the original
+        // string table. Do not introduce an alias when decoding it.
+        guard let bytes = Data(base64Encoded: id), bytes.count == 16,
+              bytes.base64EncodedString() == id else { return }
+        let digest = bytes.withUnsafeBytes { $0.loadUnaligned(as: DigestID.self) }
+        confirmed[digest] = groups?.contains { $0.support >= 2 } == true ? groups : nil
+    }
+
+    private func set(_ id: String, groups: [Cluster]?) {
+        snapshot[id] = groups
+        index(id, groups: groups)
+    }
 
     static func day() -> Int { Int(Date().timeIntervalSince1970 / 86_400) }
 
@@ -123,6 +208,8 @@ final class TopicProfiles {
     func clear() throws {
         snapshot = Snapshot(model: snapshot.model)
         pending.removeAll()
+        evictions = MemoryEvictions()
+        confirmed.removeAll()
         active = false
         try file?.clear()
         resetProjections()
@@ -141,6 +228,11 @@ final class TopicProfiles {
             let keep = clusters.filter { $0.live(day) }
             if keep.count != clusters.count { expired = true }
             return keep.isEmpty ? nil : keep
+        }
+        if file != nil {
+            evictions = MemoryEvictions()
+            confirmed.removeAll(keepingCapacity: true)
+            for (id, groups) in snapshot.profiles { index(id, groups: groups) }
         }
         if expired { file?.stage(snapshot) }
     }
@@ -226,14 +318,15 @@ final class TopicProfiles {
         guard active else { return nil }
         refresh()
         let id = key(text)
-        let old = snapshot.profiles[id]
+        let old = snapshot[id]
         var groups = old ?? []
         let x = self.features(context, features)
         let previous = pending
         // Session-only topics track the exact same bounded LRU as the
         // process-local logistic model, including a reversible eviction.
         let sessionKey = file == nil ? evict.map { String($0) } : nil
-        let prior = sessionKey.flatMap { snapshot.profiles.removeValue(forKey: $0) }
+        let prior = sessionKey.flatMap { snapshot[$0] }
+        if let sessionKey { snapshot[sessionKey] = nil }
         if file != nil, old == nil, count >= Self.capacity {
             let prior = pending.firstIndex { $0.key == id }.map { pending.remove(at: $0).cluster }
             if let prior, prior.similarity(x) >= 0.60 {
@@ -256,39 +349,51 @@ final class TopicProfiles {
             }
             groups.append(Cluster(day: currentDay, support: 1, features: x))
         }
-        func priority(_ groups: [Cluster]) -> (Int, Int, Int) {
-            var day = 0, support = 0
-            for group in groups { day = max(day, group.day); support = max(support, group.support) }
-            return (support > 1 ? 1 : 0, day, support)
-        }
-        let removed = old == nil && count >= Self.capacity ? snapshot.profiles.min {
-            let a = priority($0.value), b = priority($1.value)
-            return a != b ? a < b : $0.key < $1.key
-        } : nil
-        if let removed { snapshot.profiles[removed.key] = nil }
-        snapshot.profiles[id] = groups
-        let shouldWrite = groups.contains { $0.support >= 2 } || removed?.value.contains { $0.support >= 2 } == true
+        let removedKey = old == nil && count >= Self.capacity ? evictions.oldest : nil
+        let removed = removedKey.flatMap { snapshot[$0] }
+        if let removedKey { set(removedKey, groups: nil) }
+        set(id, groups: groups)
+        let shouldWrite = groups.contains { $0.support >= 2 } || removed?.contains { $0.support >= 2 } == true
         if shouldWrite { file?.stage(snapshot) }
         return { [weak self] in
             guard let self else { return }
             self.pending = previous
-            self.snapshot.profiles[id] = old
-            if let sessionKey, let prior { self.snapshot.profiles[sessionKey] = prior }
-            if let removed { self.snapshot.profiles[removed.key] = removed.value }
+            self.set(id, groups: old)
+            if let sessionKey, let prior { self.snapshot[sessionKey] = prior }
+            if let removedKey { self.set(removedKey, groups: removed) }
             if shouldWrite { self.file?.stage(self.snapshot) }
         }
     }
 
     func boosts(for words: [String], after context: String, features: [Float]) -> [Float]? {
-        guard active, !snapshot.profiles.isEmpty else { return nil }
+        guard active, count > 0 else { return nil }
         refresh()
+        let persisted = file != nil
+        guard !persisted || !confirmed.isEmpty else { return nil }
+        var bytes = persisted ? Array(snapshot.salt.utf8) : []
+        let saltLength = bytes.count
+        if persisted { bytes.reserveCapacity(saltLength + 18) }
         var vector: [Float]?
         return words.map { text in
-            guard let groups = snapshot.profiles[key(text)] else { return 0 }
-            if vector == nil { vector = self.features(context, features) }
-            guard let x = vector else { return 0 }
+            let groups: [Cluster]
+            if persisted {
+                // OnlineAdaptation learns only 2–6 basic Hanzi. Reuse a
+                // single call-local buffer for salt + UTF-8 in that range.
+                let n = text.utf8.count
+                guard (6...18).contains(n), n.isMultiple(of: 3) else { return 0 }
+                bytes.removeLast(bytes.count - saltLength)
+                bytes.append(contentsOf: text.utf8)
+                let id = SHA256.hash(data: bytes).withUnsafeBytes { $0.loadUnaligned(as: DigestID.self) }
+                guard let match = confirmed[id] else { return 0 }
+                groups = match
+            } else {
+                guard let match = snapshot[key(text)] else { return 0 }
+                groups = match
+            }
             var best: Float = 0
             for group in groups where group.support >= 2 {
+                if vector == nil { vector = self.features(context, features) }
+                guard let x = vector else { continue }
                 let similarity = group.similarity(x)
                 guard similarity > 0.60 else { continue }
                 let strength = min(3.5, 2.6 + Float(group.support - 2) * 0.25)

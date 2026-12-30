@@ -26,6 +26,8 @@ preferences.json
 learned.json
 continuations.json
 topic-profiles.json
+personal-model.json
+personal-scenarios.json
 /LocalQwen/
 *.gguf
 Diagnostics/usage.json

@@ -1,5 +1,25 @@
 import Foundation
 
+/// Negative lookup filter for packed Han words. Every positive still
+/// goes through its exact dictionary, including collisions and stale bits.
+struct TermFilter: Sendable {
+    private var bits = SIMD8<UInt64>.zero
+
+    @inline(__always) private static func slot(_ word: UInt64) -> Int {
+        Int((word &* 0x9e3779b97f4a7c15) >> 55)
+    }
+
+    @inline(__always) mutating func insert(_ word: UInt64) {
+        let i = Self.slot(word)
+        bits[i >> 6] |= UInt64(1) &<< i
+    }
+
+    @inline(__always) func mayContain(_ word: UInt64) -> Bool {
+        let i = Self.slot(word)
+        return bits[i >> 6] & (UInt64(1) &<< i) != 0
+    }
+}
+
 /// KBR1. Input feature and output word vectors share a directory, but are
 /// never interchangeable. A key group contains whole, verified readings only.
 struct InitialsIndex: Sendable {
@@ -118,24 +138,34 @@ struct InitialsIndex: Sendable {
     }
 
     func matches(_ letters: [UInt8], after context: String) -> [Match] {
-        guard (2...4).contains(letters.count) else { return [] }
+        var result = [Match]()
+        forEachMatch(letters, after: context) { term, count in
+            if result.isEmpty { result.reserveCapacity(count) }
+            result.append(term)
+        }
+        return result
+    }
+
+    /// Stream homophones in directory order so rankers can keep just their
+    /// winners. The full group size is available to callers retaining a row.
+    @inline(__always)
+    func forEachMatch(_ letters: [UInt8], after context: String, _ visit: (Match, Int) -> Void) {
+        guard (2...4).contains(letters.count) else { return }
         let code = letters.reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
         do {
-            return try file.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> [Match] in
+            try file.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
                 guard let group = try rows(4 << 48 | code, bytes),
-                      let vector = try encode(context, bytes: bytes) else { return [] }
-                var result = [Match]()
-                result.reserveCapacity(group.count / Self.stride)
+                      let vector = try encode(context, bytes: bytes) else { return }
+                let count = group.count / Self.stride
                 for p in Swift.stride(from: group.lowerBound, to: group.upperBound, by: Self.stride) {
                     let key = bytes.rankKey(p)
                     let frequency = bytes.rankLog(p + 8)
                     let prior = bytes.rankLog(p + 10)
                     let lift = vector.dot(bytes, p)
-                    result.append(Match(word: key, frequency: frequency, prior: prior, lift: lift))
+                    visit(Match(word: key, frequency: frequency, prior: prior, lift: lift), count)
                 }
-                return result
             }
-        } catch { return [] }
+        } catch { return }
     }
 
     /// Several partial spellings can share a single context embedding.
@@ -205,19 +235,43 @@ private extension UnsafeRawBufferPointer {
 }
 
 extension InitialsIndex {
+    // Capture familiar readings before score pruning. A word outside the
+    // generic shortlist can still win via the user's topic model. This
+    // replaces a second embedding, directory scan and per-keystroke Set.
+    final class FamiliarMatches {
+        let profile: ContinuationMemory.Familiar
+        private(set) var readings = [Match]()
+
+        init(_ profile: ContinuationMemory.Familiar) { self.profile = profile }
+
+        func consider(_ term: Match) {
+            guard profile.strength(term.word) > 0.42,
+                  !readings.contains(where: { $0.word == term.word }) else { return }
+            readings.append(term)
+        }
+    }
+
     func shortlist(_ letters: [UInt8], after context: String, cues: [UInt64: Double],
                    semantic: [UInt64: Double], predicate: UInt64,
-                   model: AssociationModel, expand: Bool = false) -> [InitialsRanker.Entry] {
+                   model: AssociationModel, expand: Bool = false, familiar: FamiliarMatches? = nil) -> [InitialsRanker.Entry] {
         let limit = expand ? InitialsGrammar.reserve : 9
-        let group = matches(letters, after: context)
         let length = letters.count
         let history = AssociationModel.history(context)
         var top = [InitialsRanker.Entry]()
         top.reserveCapacity(limit + 1)
-        for term in group {
+        // Two-letter codes can have thousands of homophones, yet only
+        // a handful share a topic or a direct collocation with the prefix.
+        var hintFilter = TermFilter(), linkFilter = TermFilter()
+        let filter = length == 2
+        if filter {
+            for key in cues.keys { hintFilter.insert(key) }
+            for key in semantic.keys { linkFilter.insert(key) }
+        }
+        forEachMatch(letters, after: context) { term, _ in
+            familiar?.consider(term)
             let key = term.word
-            let cue = cues[key] ?? 0
-            let link = 0.65 * (semantic[key] ?? 0)
+            let cue = !filter || hintFilter.mayContain(key) ? cues[key] ?? 0 : 0
+            let link = !filter || linkFilter.mayContain(key) ? 0.65 * (semantic[key] ?? 0) : 0
             let evidence = max(cue, link) + 0.2 * min(cue, link)
             // Sampled softmax estimates conditional lift, so restore the word
             // prior once. Interpolate with dictionary frequency for rare terms.
@@ -226,7 +280,7 @@ extension InitialsIndex {
             var score = Double(prior + 0.85 * term.lift) + evidence
             // Branch and bound. The residual is clamped to at most 1.8.
             // Skip random character-model reads once a word cannot place.
-            if top.count == limit && score + 1.8 < top[limit - 1].score { continue }
+            if top.count == limit && score + 1.8 < top[limit - 1].score { return }
             let intrinsic = model.gain(history: 0, next: key, length: length)
             var cross = model.gain(history: history, next: key, length: length) - intrinsic
             if predicate != 0 {
@@ -234,7 +288,7 @@ extension InitialsIndex {
                 cross = max(cross, min(7, verb - 0.5))
             }
             score += 0.225 * max(-2, min(8, cross))
-            guard top.count < limit || score > top[limit - 1].score else { continue }
+            guard top.count < limit || score > top[limit - 1].score else { return }
             let place = top.firstIndex { $0.score < score } ?? top.count
             let entry = InitialsRanker.Entry(key: key, score: score, prior: term.prior,
                                              lift: term.lift, link: Float(link), cue: Float(cue),
@@ -304,16 +358,20 @@ extension InitialsIndex {
         return try? file.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> [UInt64: Double]? in
             guard let range = try rows(code, bytes) else { return nil }
             var wanted: [UInt64] = []
+            var ends: UInt64 = 0
             for word in options.prefix(14) where word.match == head.match && word.boundaries == head.boundaries
                     && word.text.utf8.count == count * 3 {
-                wanted.append(AssociationModel.history(word.text))
+                let id = AssociationModel.history(word.text)
+                wanted.append(id)
+                ends |= 1 << (id & 63)
             }
             guard !wanted.isEmpty else { return nil }
             var vector: Vector?
             var result = [UInt64: Double]()
             for p in Swift.stride(from: range.lowerBound, to: range.upperBound, by: Self.stride) {
                 let word = bytes.rankKey(p)
-                guard wanted.contains(word), bytes.rankLog(p + 10) > 0 else { continue }
+                guard ends & (1 << (word & 63)) != 0, wanted.contains(word),
+                      bytes.rankLog(p + 10) > 0 else { continue }
                 if vector == nil { vector = try encode(context(), bytes: bytes) }
                 guard let vector else { return nil }
                 result[word] = Double(vector.dot(bytes, p))

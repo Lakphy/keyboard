@@ -101,9 +101,19 @@ public struct PreferencesView: View {
                 }
                 Toggle(isOn: $store.persistTopics) {
                     Text("跨会话记住不同语境的选词偏好")
-                    Text("参考本机已有的续词记录，并额外保存最多 256 个词的主题特征。主题偏好 30 天未更新会过期，关闭此项会删除主题文件。")
+                    Text("在本机保存最多 2,048 个词的主题特征。30 天未更新的偏好会过期，关闭此项会删除主题文件。")
                 }
                 .disabled(!store.learningEnabled && !store.persistTopics)
+                Toggle(isOn: $store.enhancedLearning) {
+                    Text("增强个人学习")
+                    Text("从选词、改选和退格中学习搭配。本机以明文保存最长 6 个汉字的词和新词拼音，另存拼写和前文的摘要。关闭此项会删除增强学习和场景记录。")
+                }
+                .disabled(!store.learningEnabled && !store.enhancedLearning)
+                Toggle(isOn: $store.separateScenarios) {
+                    Text("按应用场景学习")
+                    Text("普通选词习惯仍在应用间共享。额外参考聊天、开发、文档、浏览和邮件场景的偏好，不保存应用标识。关闭此项会删除场景记录。")
+                }
+                .disabled((!store.learningEnabled || !store.enhancedLearning) && !store.separateScenarios)
                 HStack {
                     Text("学习记录")
                     Spacer()
@@ -121,7 +131,7 @@ public struct PreferencesView: View {
             Button("取消", role: .cancel) {}
             Button("清除", role: .destructive) { store.clearLearning?() }
         } message: {
-            Text("将删除本机的拼音选词、联想记录和跨会话偏好。此操作无法撤销，用户词库中的词条会保留。")
+            Text("将删除本机的拼音选词、联想、跨会话偏好、增强学习和场景记录。此操作无法撤销，用户词库中的词条会保留。")
         }
     }
 }
