@@ -482,14 +482,20 @@ public final class PinyinEngine: ContextualConversionEngine {
             // reading with strong local evidence. Keep both available.
             if history != 0, !preferComplete, !retryAfterDeletion, forced == 0,
                (2...4).contains(n), full.first?.match == .short,
-               full.first?.boundaries.nonzeroBitCount == n, let model = languageModel, model.initials != nil,
-               let first = lexicon.rankInitials(keys, words: full, after: preceding, history: history,
-                                                model: model, requireSupport: true).first {
-                // Consult confirmed adjacent choices only within the set
-                // of words known to match this exact code.
-                let eligible = [first] + learnedWords.filter { $0 != first }
-                let remembered = continuationMemory?.predictions(after: preceding, baseline: eligible, limit: 9)
-                add(remembered?.first(where: eligible.contains) ?? first, n)
+               full.first?.boundaries.nonzeroBitCount == n, let model = languageModel, model.initials != nil {
+                var eligible = lexicon.rankInitials(keys, words: full, after: preceding, history: history,
+                                                    model: model, requireSupport: true)
+                if !eligible.isEmpty, let memory = continuationMemory {
+                    // A reading learned through full Pinyin may be outside
+                    // this spelling's personal choices, and vice versa.
+                    for word in learnedWords where !eligible.contains(word) && full.contains(where: {
+                        $0.match == .short && $0.boundaries.nonzeroBitCount == n && $0.text == word
+                    }) {
+                        eligible.append(word)
+                    }
+                    memory.prioritize(&eligible, after: preceding)
+                }
+                if let first = eligible.first { add(first, n) }
             }
             add(learned, n)
         }
@@ -527,10 +533,13 @@ public final class PinyinEngine: ContextualConversionEngine {
                     }
                 }
             }
+            let memory = learningEnabled && !preferComplete && !retryAfterDeletion && forced == 0
+                ? continuationMemory : nil
+            memory?.prioritize(&initials, after: preceding)
             if let first = initials.first {
                 add(first, n)
             } else {
-                let decoder = SentenceDecoder(lexicon: lexicon, model: model)
+                let decoder = SentenceDecoder(lexicon: lexicon, model: model, memory: memory)
                 rescored = decoder.decode(edges: edges, routes: routes, keys: keys, history: history,
                                           preceding: preceding, expandTail: !preferComplete && !retryAfterDeletion && forced == 0)
                 if let best = rescored.first { add(best.text, n) }
@@ -713,7 +722,7 @@ private extension PinyinEngine {
             }
             return
         }
-        // Never promote a correction over a recognized abbreviated word.
+        // Keep recognized abbreviations ahead of generic corrections.
         // A short unfinished final syllable is usually intentional as well.
         let alias = full.first.map { $0.match == .short || $0.match == .partial } == true
         let protectsReading = match == .abbreviated || (alias && full.first?.text == result.first?.text)
@@ -733,11 +742,27 @@ private extension PinyinEngine {
         let corrections = lexicon.corrections(keys[...], history: history, model: languageModel)
         if let first = corrections.first {
             let confident = corrections.count == 1 || first.score - corrections[1].score >= 0.55
+            // An extra neighboring key can independently spell an initial.
+            // Prefer that mixed spelling unless the preceding text strongly
+            // supports its shorter reading. Keep both on the same page.
+            if protectsReading, !complete, confident,
+               let reading = full.first, result.first?.text == reading.text,
+               first.competes(with: reading) {
+                let override = first.supported(over: reading, history: history, model: languageModel)
+                let fallback = result.dropFirst().first?.consumed == n ? 2 : 1
+                insertCorrection(first.text, at: override ? 0 : fallback, into: &result, count: n)
+                return
+            }
             let strongEdit = first.edit == .swap || first.edit == .repeated
             let fragmented = syllables > first.text.utf8.count / 3 && parts >= 3
             let accidental = strongEdit && (weakest < 6_000 || fragmented) && first.frequency >= 1_000
                 || fragmented && first.score > 9 && weakest < 12_000
-            let promote = confident && !protectsReading && (!complete || accidental) && match != .literalPrefix
+            // Swapping the first two letters of e.g. "jianpan" leaves a
+            // literal i followed by valid syllables. Preserve raw input and
+            // deletion behavior, but offer an unambiguous repair first.
+            let swappedInitial = first.edit == .swap && first.offset == 0 && n >= 5 && first.score >= 8
+            let promote = confident && !protectsReading && (!complete || accidental)
+                && (match != .literalPrefix || swappedInitial)
                 && first.score >= (strongEdit ? 6.6 : 7.1)
             insertCorrection(first.text, at: promote ? 0 : protectsReading || complete ? 2 : 1, into: &result, count: n)
             // When the best repair is already a selectable prefix, keep its

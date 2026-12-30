@@ -3,7 +3,7 @@ import Foundation
 /// Only closed dimensions cross the boundary into the aggregate report.
 /// No client identifier, key, spelling, candidate or editor text is accepted.
 public enum UsageEvent: String, CaseIterable, Sendable {
-    case launch, missingModel, missingInitials, missingTopics, missingLinks, missingContinuations
+    case launch, missingModel, missingInitials, missingTopics, missingLinks, missingWrittenLinks, missingContinuations
     case selection, segment, rawReturn, cancelled, expanded, edited, navigated, emptyList
     case confirmedByNumber, confirmedBySpace, confirmedByReturn, confirmedByClick, confirmedByTab
     case predictionEmpty, predictionShown, predictionAccepted, predictionDismissed, predictionReplaced
@@ -245,7 +245,7 @@ public struct UsageReport: Codable, Sendable {
         if count(.insertionUnverified) > 0 {
             lines.append("需要核对上屏位置但未能确认 \(count(.insertionUnverified)) 次，已排除相应样例和续词比对。")
         }
-        let failures = [UsageEvent.missingModel, .missingTopics, .missingLinks, .missingInitials, .missingContinuations]
+        let failures = [UsageEvent.missingModel, .missingTopics, .missingLinks, .missingWrittenLinks, .missingInitials, .missingContinuations]
         if failures.contains(where: { count($0) > 0 }) { lines.append("有联想资源加载失败，请检查安装包。") }
         lines.append("首选占比反映选择习惯，不能直接衡量准确率。")
         return lines.joined(separator: "\n")

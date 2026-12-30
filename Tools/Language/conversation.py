@@ -221,6 +221,10 @@ def protect(base, extra):
 def write(rows, dest):
     rows.sort(key=lambda row: (-row[0], row[1], row[2]))
     lines = ["# Reviewed conversation phrases from training counts. See THIRD_PARTY_NOTICES.md.\n"]
+    # The compiler uses the final layer to find crowded abbreviations.
+    # Older readers ignore this declaration and keep the three-column rows.
+    if dest == SUPPLEMENT_OUTPUT:
+        lines.append("# keyboard: supplementary phrases\n")
     lines.extend(f"{code}\t{word}\t{weight}\n" for weight, code, word in rows)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes("".join(lines).encode("utf-8"))

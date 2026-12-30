@@ -152,8 +152,9 @@ void summarize(std::vector<K>& rows) {
 }
 }
 int main(int argc,char** argv) {
-    if (argc>1 && std::string(argv[1])=="--samples") {
-        samples=true;
+    const bool written=argc>1 && std::string(argv[1])=="--segment";
+    samples=argc>1 && std::string(argv[1])=="--samples";
+    if (written || samples) {
         --argc; ++argv;
         std::cout.exceptions(std::ios::badbit|std::ios::failbit);
     }
@@ -177,8 +178,33 @@ int main(int argc,char** argv) {
             }
             chars.clear();boundary.clear();
         }
+        if (input.bad()) return 1;
     }
     if (words.size()<2) return 1;
+    if (written) {
+        // zh.txt has one normalized Hanzi span per line. Keep the very
+        // same word boundaries when training the separate written domain.
+        domain=1;
+        std::ifstream input(argv[1]);
+        if (!input) return 1;
+        while (std::getline(input,line)) {
+            read(line,true);
+            if (line.size()!=3*chars.size()) return 2;
+            segment();
+            size_t offset=0;
+            for (U token:tokens) {
+                size_t size=3*(token ? 4-__builtin_clzll(words[token].text)/16 : 1);
+                if (offset+size>line.size()) return 2;
+                if (offset) std::cout.put(' ');
+                std::cout.write(line.data()+offset,size);
+                offset+=size;
+            }
+            if (offset!=line.size()) return 2;
+            std::cout.put('\n');
+            chars.clear(); boundary.clear(); tokens.clear();
+        }
+        return input.bad() ? 2 : 0;
+    }
     if (!samples) for (size_t i=0;i<shards;++i) {
         files[i].exceptions(std::ios::badbit|std::ios::failbit);
         files[i].open("rows-"+std::to_string(i),std::ios::binary);

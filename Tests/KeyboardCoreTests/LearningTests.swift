@@ -51,7 +51,7 @@ struct LearningTests {
         #expect(restored.preferred(for: "hao") == nil)
     }
 
-    @Test func oneSlipDoesNotReplaceAnEstablishedPreferenceButConsecutiveCorrectionsDo() {
+    @Test func secondCorrectionForTheSameSpellingWinsAcrossRestartAndUnrelatedInput() {
         defer { try? FileManager.default.removeItem(at: file) }
         let store = LearningStore(url: file)
         for _ in 0..<20 { store.record(input: "ni", text: "泥") }
@@ -60,10 +60,56 @@ struct LearningTests {
         store.flush()
         let restored = LearningStore(url: file)
         #expect(restored.ranked(for: "ni") == ["泥", "拟"])
-        for _ in 0..<2 { restored.record(input: "ni", text: "拟") }
+        restored.record(input: "hao", text: "好")
+        restored.record(input: "ni", text: "拟")
         #expect(restored.ranked(for: "ni") == ["拟", "泥"])
         restored.flush()
         #expect(LearningStore(url: file).ranked(for: "ni") == ["拟", "泥"])
+    }
+
+    @Test func unrelatedExceptionsDoNotCombineIntoAChangeOfPreference() {
+        let store = LearningStore(url: file)
+        defer { store.clear() }
+        for _ in 0..<20 { store.record(input: "ni", text: "你") }
+        store.record(input: "ni", text: "妮")
+        store.record(input: "ni", text: "泥")
+        #expect(store.ranked(for: "ni") == ["你", "泥", "妮"])
+        store.record(input: "ni", text: "你")
+        store.record(input: "ni", text: "泥")
+        #expect(store.preferred(for: "ni") == "你")
+    }
+
+    @Test func preferenceReplayScoresBeforeRecordingEachChoice() {
+        let store = LearningStore(url: file)
+        defer { store.clear() }
+        func replay(_ select: (Int) -> Bool) -> Int {
+            store.clear()
+            var hits = 0
+            for i in 0..<1_000 {
+                let word = select(i) ? "拟" : "你"
+                if store.preferred(for: "ni") == word { hits += 1 }
+                store.record(input: "ni", text: word)
+            }
+            return hits
+        }
+        // One cold start and 100 isolated exceptions.
+        #expect(replay { $0 % 10 == 5 } == 899)
+        // One cold start and at most two misses on each of 19 switches.
+        #expect(replay { ($0 / 50).isMultiple(of: 2) } >= 961)
+    }
+
+    @Test func missingOrInvalidRecentRankDoesNotPromoteAnOlderAlternative() throws {
+        let data = Data("""
+            {"ni":{"text":"你","order":5,"weight":4,"alternatives":[{"text":"拟","weight":1}]},
+             "hao":{"text":"好","order":6,"weight":4,"alternatives":[{"text":"号","weight":1}],"lastAlternative":99}}
+            """.utf8)
+        try data.write(to: file)
+        let store = LearningStore(url: file)
+        defer { store.clear() }
+        store.record(input: "ni", text: "拟")
+        store.record(input: "hao", text: "号")
+        #expect(store.ranked(for: "ni") == ["你", "拟"])
+        #expect(store.ranked(for: "hao") == ["好", "号"])
     }
 
     @Test func learnedAlternativesStayNearTheHeadWithoutDisplacingAnExplicitShortcut() throws {

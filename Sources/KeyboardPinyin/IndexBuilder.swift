@@ -6,8 +6,14 @@ extension Lexicon {
         var groups: [String: [Word]] = [:]
         var continuations = ContinuationCompiler()
         var count = 0
-        for (index, line) in tsv.split(whereSeparator: \.isNewline).enumerated() {
-            if line.hasPrefix("#") { continue }
+        let lines = tsv.split(whereSeparator: \.isNewline)
+        var supplement = false
+        var extraKeys = Set<String>()
+        for (index, line) in lines.enumerated() {
+            if line.hasPrefix("#") {
+                if line == "# keyboard: supplementary phrases" { supplement = true }
+                continue
+            }
             let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
             guard fields.count == 3, let frequency = UInt32(fields[2]), frequency > 0,
                   !fields[1].isEmpty, fields[1].utf8.count <= 255 else { throw Failure.invalidRow(index + 1) }
@@ -19,6 +25,11 @@ extension Lexicon {
             let text = String(fields[1])
             func add(_ alias: [Substring], _ type: Word.Match) {
                 let group = alias.joined()
+                // A mixed alias such as b-g-sh can also collide with four
+                // independent initials. Record the keys actually emitted.
+                if supplement && type == .short && (3...4).contains(group.utf8.count) {
+                    extraKeys.insert(group)
+                }
                 let word = Word(text: text, frequency: frequency, boundaries: Word.mask(alias), match: type)
                 groups[group, default: []].append(word)
             }
@@ -120,6 +131,36 @@ extension Lexicon {
             }
         }
         guard count > 0 else { throw Failure.emptyDictionary }
+        if !extraKeys.isEmpty {
+            // Permit refinement below the usual mixed-spelling floor only
+            // for initial groups shared with the supplementary dictionary.
+            // Each word adds at most four spellings instead of a Cartesian
+            // product. All lines have already passed the checks above.
+            var refinements = [String: [Word]]()
+            for line in lines where !line.hasPrefix("#") {
+                let fields = line.split(separator: "\t")
+                guard let frequency = UInt32(fields[2]), frequency < 30 else { continue }
+                let parts = fields[0].split(separator: " ")
+                guard (3...4).contains(parts.count) else { continue }
+                let initials = parts.map { $0.prefix(1) }
+                guard extraKeys.contains(initials.joined()) else { continue }
+                for i in parts.indices where parts[i].count > 1 {
+                    var alias = initials
+                    alias[i] = parts[i]
+                    let word = Word(text: String(fields[1]), frequency: frequency,
+                                    boundaries: Word.mask(alias), match: .short, standaloneOnly: true)
+                    refinements[alias.joined(), default: []].append(word)
+                }
+            }
+            for (key, words) in refinements {
+                // Keep direct readings and all established abbreviations in
+                // their original order ahead of the refinements.
+                if let prior = groups[key] {
+                    guard prior.allSatisfy({ $0.match == .short && $0.frequency >= 30 }) else { continue }
+                }
+                groups[key, default: []].append(contentsOf: words)
+            }
+        }
         continuations.append(to: &groups)
         let extraGroups = groups.reduce(into: 0) { total, group in
             if group.value.count > 80, (2...5).contains(group.key.utf8.count) {
@@ -145,7 +186,7 @@ extension Lexicon {
             body.append(contentsOf: key.utf8)
             body.appendLE(UInt16(list.count))
             for word in list {
-                body.append(word.match.rawValue)
+                body.append(word.match.rawValue | (word.standaloneOnly ? Word.standaloneFlag : 0))
                 body.appendLE(word.frequency)
                 body.appendLE(word.boundaries)
                 body.append(UInt8(word.text.utf8.count))

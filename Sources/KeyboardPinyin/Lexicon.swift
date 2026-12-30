@@ -8,6 +8,11 @@ struct Word: Sendable {
     var boundaries: UInt64
     var match: Match
 
+    // The high bit marks a standalone spelling. These low-frequency
+    // refinements must not introduce edges inside unrelated sentences.
+    static let standaloneFlag: UInt8 = 0x80
+    var standaloneOnly = false
+
     static func mask<S: StringProtocol>(_ parts: [S]) -> UInt64 {
         var bits: UInt64 = 0
         var offset = 0
@@ -90,7 +95,11 @@ public struct Lexicon: Sendable {
             p += 2
             if limit > 1 { result.reserveCapacity(min(n, limit)) }
             for _ in 0..<n {
-                guard p + 14 <= bytes.count, let type = Word.Match(rawValue: bytes[p]) else { break }
+                guard p + 14 <= bytes.count else { break }
+                let tag = bytes[p]
+                guard let type = Word.Match(rawValue: tag & ~Word.standaloneFlag) else { break }
+                // Standalone refinements follow all established readings.
+                if tag & Word.standaloneFlag != 0 && (!isFinal || key.startIndex != 0) { break }
                 // One-letter keys cannot abbreviate multiple syllables.
                 // Exact matches precede the single-letter stem suggestions.
                 if !isFinal && key.count == 1 && type == .partial { break }

@@ -93,7 +93,8 @@ import KeyboardPreferences
             return
         }
         let availability: [(Bool, UsageEvent)] = [(model.hasInitials, .missingInitials), (model.hasTopics, .missingTopics),
-                                                  (model.hasWordLinks, .missingLinks), (model.hasContinuations, .missingContinuations)]
+                                                  (model.hasWordLinks, .missingLinks), (model.hasWrittenLinks, .missingWrittenLinks),
+                                                  (model.hasContinuations, .missingContinuations)]
         for (loaded, event) in availability where !loaded {
             diagnostics.record(event)
             Self.log.error("Missing model resource: \(event.rawValue, privacy: .public)")

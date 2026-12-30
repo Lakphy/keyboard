@@ -95,6 +95,22 @@ struct WordLinkIndex: Sendable {
         (try? file.withUnsafeBytes { try collect(context, bytes: $0) }) ?? [:]
     }
 
+    /// Written usage is a separate register. Only a literal match of two or
+    /// three adjacent characters can transfer its evidence into conversation.
+    func collocations(after history: UInt64, allowPair: Bool) -> [UInt64: Double] {
+        let pair = history & 0xffff_ffff
+        guard pair > 65535 else { return [:] }
+        let triple = history & 0xffff_ffff_ffff
+        return (try? file.withUnsafeBytes { bytes in
+            var scores = [UInt64: Double]()
+            let confidence = triple == pair ? 0 : try accumulate(triple, weight: 1, bytes: bytes, scores: &scores)
+            if allowPair {
+                _ = try accumulate(pair, weight: 1 - 0.92 * confidence, bytes: bytes, scores: &scores)
+            }
+            return scores
+        }) ?? [:]
+    }
+
     private static func word(_ key: UInt64) -> String? {
         guard key > 65535 else { return nil }
         var value = ""

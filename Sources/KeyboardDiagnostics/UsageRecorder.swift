@@ -20,7 +20,7 @@ import OSLog
     public private(set) var generation: UInt64 = 0
     public var onFailure: ((String) -> Void)?
 
-    public init(directory: URL, build: Int = 0, model: Int = 6) {
+    public init(directory: URL, build: Int = 0, model: Int = 7) {
         journal = UsageJournal(directory: directory)
         batch = Batch(day: window.today, build: max(0, min(build, 999999999)), model: max(0, min(model, 9999)))
     }

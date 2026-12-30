@@ -6,6 +6,50 @@ struct ContinuationMemoryTests {
     private let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
     private let baseline = ["徒步", "爬山", "露营", "攀岩", "散步"]
 
+    @Test func abbreviationEvidenceCountsOnlyDirectConfirmationsEvenAfterReload() {
+        let memory = ContinuationMemory(url: file)
+        defer { memory.clear() }
+        func first(_ store: ContinuationMemory) -> String? {
+            var row = ["背景", "布局"]
+            store.prioritize(&row, after: "桌面")
+            return row.first
+        }
+        for _ in 0..<3 { memory.record(after: "了解桌面", text: "布局") }
+        memory.record(after: "桌面", text: "布局")
+        #expect(first(memory) == "背景")
+        memory.record(after: "桌面", text: "布局")
+        memory.record(after: "了解桌面", text: "布局")
+        #expect(first(memory) == "布局")
+        memory.flush()
+        #expect(first(ContinuationMemory(url: file)) == "布局")
+        for _ in 0..<256 { memory.record(after: "了解桌面", text: "布局") }
+        #expect(first(memory) == "背景")
+    }
+
+    @Test func legacyAdjacencyCountsOnlyItsLastKnownDirectChoice() throws {
+        let memory = ContinuationMemory(url: file)
+        defer { memory.clear() }
+        for _ in 0..<4 { memory.record(after: "了解桌面", text: "布局") }
+        memory.record(after: "桌面", text: "布局")
+        memory.flush()
+        let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: file))
+        var snapshot = try #require(saved as? [String: Any])
+        let histories = try #require(snapshot["histories"] as? [String: [[String: Any]]])
+        snapshot["histories"] = histories.mapValues { row in
+            row.map { $0.filter { $0.key != "directWeight" } }
+        }
+        try JSONSerialization.data(withJSONObject: snapshot).write(to: file, options: .atomic)
+        let legacy = ContinuationMemory(url: file)
+        defer { legacy.clear() }
+        #expect(legacy.predictions(after: "桌面", baseline: [], limit: 1) == ["布局"])
+        var row = ["背景", "布局"]
+        legacy.prioritize(&row, after: "桌面")
+        #expect(row.first == "背景")
+        legacy.record(after: "桌面", text: "布局")
+        legacy.prioritize(&row, after: "桌面")
+        #expect(row.first == "布局")
+    }
+
     @Test func aSingleChoiceIsReusableWithoutTakingOver() {
         let memory = ContinuationMemory()
         memory.record(after: "周末", text: "攀岩")

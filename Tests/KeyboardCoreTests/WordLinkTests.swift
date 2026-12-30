@@ -47,8 +47,8 @@ struct WordLinkTests {
     }
 
     // One row across two hash buckets, then a complete character-prior table.
-    private func fixture(score: UInt64 = 20000) -> Data {
-        let key = AssociationModel.history("问")
+    private func fixture(score: UInt64 = 20000, context: String = "问") -> Data {
+        let key = AssociationModel.history(context)
         let bucket = (key &* 0x9e3779b97f4a7c15) >> 63
         var data = Data()
         func write(_ value: UInt64, _ width: Int = 4) {
@@ -63,6 +63,47 @@ struct WordLinkTests {
         write(score, 2)
         data.append(Data(repeating: 89, count: 0x5200))
         return data
+    }
+
+    @Test func writtenSuffixNeedsMoreContextWhenNoKeysWereTyped() throws {
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let word = AssociationModel.history("行程")
+        let history = AssociationModel.history("明天想问")
+        try fixture(context: "想问").write(to: url)
+        let pair = try WordLinkIndex(url: url)
+        #expect(pair.collocations(after: history, allowPair: true)[word] == 0.25)
+        #expect(pair.collocations(after: history, allowPair: false).isEmpty)
+        #expect(pair.collocations(after: AssociationModel.history("想。问"), allowPair: true).isEmpty)
+        try fixture(context: "天想问").write(to: url, options: .atomic)
+        let triple = try WordLinkIndex(url: url)
+        #expect(triple.collocations(after: history, allowPair: false)[word] == 0.25)
+        #expect(triple.collocations(after: AssociationModel.history("现在想问"), allowPair: false).isEmpty)
+    }
+
+    @Test func writtenModelIsOptionalAndDamagedDataFallsBack() throws {
+        let base = root.appending(path: "contexts.kbl")
+        let model = try AssociationModel(url: base)
+        #expect(model.hasWrittenLinks)
+        let tmp = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let files = FileManager.default
+        try files.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: tmp) }
+        for name in ["contexts.kbl", "next.kbw", "topics.kbs", "links.kbt", "initials.kbr"] {
+            try files.createSymbolicLink(at: tmp.appending(path: name), withDestinationURL: root.appending(path: name))
+        }
+        let url = tmp.appending(path: "contexts.kbl")
+        let without = try AssociationModel(url: url)
+        #expect(!without.hasWrittenLinks)
+        try Data([1, 2, 3]).write(to: tmp.appending(path: "written.kbt"))
+        let damaged = try AssociationModel(url: url)
+        #expect(!damaged.hasWrittenLinks)
+        let context = "第三次经济刺激"
+        let history = AssociationModel.history(context)
+        #expect(model.predictions(history, after: context, limit: 1) == ["计划"])
+        #expect(without.predictions(history, after: context, limit: 9) ==
+                damaged.predictions(history, after: context, limit: 9))
+        #expect(without.abbreviationEvidence(after: context) == damaged.abbreviationEvidence(after: context))
     }
 
     @Test func invalidListsNeverReadPastThePayload() throws {

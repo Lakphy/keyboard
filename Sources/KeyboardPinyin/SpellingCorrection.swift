@@ -62,13 +62,48 @@ extension Lexicon {
         let edit: Edit
         let score: Double
         let frequency: UInt32
+        // Position of a neighboring extra key or a transposition, relative
+        // to the beginning of the current span.
+        var offset: Int?
+
+        func competes(with alias: Word) -> Bool {
+            guard edit == .extra, let offset, alias.match == .short,
+                  alias.text.utf8.count == text.utf8.count + 3 else { return false }
+            // Adjacent syllable starts identify an isolated initial. Never
+            // delete the last initial of a word the user is still spelling.
+            return alias.boundaries >> offset & 3 == 3
+        }
+
+        func supported(over alias: Word, history: UInt64, model: AssociationModel?) -> Bool {
+            // A common alias such as 短视频 has stronger spelling evidence
+            // than dropping the leading d to form 视频.
+            guard let model, history > 65535, alias.frequency < 1_000,
+                  frequency >= max(500, 4 * alias.frequency), score >= 8,
+                  alias.text.utf8.count <= 12,
+                  alias.text.unicodeScalars.allSatisfy({ (0x4e00...0x9fff).contains($0.value) }) else { return false }
+            // Compare the gain *due to the committed prefix* so the longer
+            // mixed reading does not win just by having an extra transition.
+            func lift(_ term: String) -> Double {
+                let key = AssociationModel.history(term)
+                let length = term.utf8.count / 3
+                return model.gain(history: history, next: key, length: length)
+                    - model.gain(history: 0, next: key, length: length)
+            }
+            let gain = lift(text)
+            let margin = gain - lift(alias.text)
+            if gain >= 5 && margin >= 3.5 { return true }
+            guard gain >= 2, margin >= 2 else { return false }
+            return model.suggestions(history, limit: 6, curatedOnly: true).contains {
+                $0.key > 65535 && $0.text == text
+            }
+        }
     }
 
     func corrections(_ keys: ArraySlice<UInt8>, history: UInt64, model: AssociationModel?) -> [Correction] {
         let n = keys.count
         guard Self.correctionLength.contains(n) else { return [] }
         var hits: [Correction] = []
-        func offer(_ word: Word, _ edit: Correction.Edit, _ weight: Double) {
+        func offer(_ word: Word, _ edit: Correction.Edit, _ weight: Double, offset: Int? = nil) {
             let bytes = word.text.utf8.count
             guard word.frequency >= Self.correctionFloor, bytes >= 6, bytes <= 18,
                   word.text.unicodeScalars.allSatisfy({ (0x4e00...0x9fff).contains($0.value) }) else { return }
@@ -80,7 +115,8 @@ extension Lexicon {
                     - model.gain(history: 0, next: code, length: length)
                 score += max(-1.5, min(3, gain * 0.75))
             }
-            let hit = Correction(text: word.text, edit: edit, score: score, frequency: word.frequency)
+            let hit = Correction(text: word.text, edit: edit, score: score,
+                                 frequency: word.frequency, offset: offset)
             if let index = hits.firstIndex(where: { $0.text == word.text }) {
                 if hits[index].score < score { hits[index] = hit }
             } else { hits.append(hit) }
@@ -126,7 +162,7 @@ extension Lexicon {
                         // The same byte was removed on both sides, at adjacent
                         // positions. Moving it further would take multiple edits.
                         if positions & bit == 0 && positions & ((bit << 1) | (bit >> 1)) != 0 {
-                            offer(word, .swap, 2.3)
+                            offer(word, .swap, 2.3, offset: positions & (bit >> 1) != 0 ? i - 1 : i)
                         }
                     } else if positions & bit != 0 && Self.adjacent(c, restored) {
                         offer(word, .neighbor, i == 0 ? -0.7 : 0.2)
@@ -140,7 +176,8 @@ extension Lexicon {
                     if c == right { offer(word, .repeated, 1.9) }
                     else {
                         let nearby = Self.adjacent(c, left) || Self.adjacent(c, right)
-                        offer(word, .extra, (nearby ? 0.4 : -1.5) - (i == 0 || i == n-1 ? 0.8 : 0))
+                        offer(word, .extra, (nearby ? 0.4 : -1.5) - (i == 0 || i == n-1 ? 0.8 : 0),
+                              offset: nearby ? i : nil)
                     }
                 }
             }

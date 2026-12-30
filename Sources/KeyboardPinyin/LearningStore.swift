@@ -22,6 +22,9 @@ public final class LearningStore: Sendable {
         let order: UInt64
         let weight: Double?
         let alternatives: [Choice]?
+        // If the latest confirmation lost to an established preference,
+        // remember its position without storing another copy of the text.
+        let lastAlternative: Int?
 
         private func decay(at now: UInt64) -> Double {
             exp2(-Double(now - order) / 512)
@@ -58,11 +61,18 @@ public final class LearningStore: Sendable {
                 }
                 update(previous.text, previous.weight ?? 1)
                 for choice in previous.alternatives ?? [] { update(choice.text, choice.weight) }
+                // Two successive choices for this spelling outweigh a prior
+                // habit. Close only the remaining gap, so a one-off exception
+                // leaves the frequency and decay calculation unchanged.
+                if let rank = previous.lastAlternative, let row = previous.alternatives,
+                   row.indices.contains(rank), row[rank].text == word, let incumbent = choices.first {
+                    strength = max(strength, incumbent.weight)
+                }
             }
-            // Saturation protects an established choice from one slip, yet
-            // three successive confirmations can always change the winner.
             let selected = Choice(text: word, weight: min(maximumWeight, strength))
-            choices.insert(selected, at: choices.firstIndex { $0.weight <= selected.weight } ?? choices.endIndex)
+            let position = choices.firstIndex { $0.weight <= selected.weight } ?? choices.endIndex
+            choices.insert(selected, at: position)
+            lastAlternative = position == 0 ? nil : position - 1
             text = choices[0].text
             order = now
             weight = choices[0].weight

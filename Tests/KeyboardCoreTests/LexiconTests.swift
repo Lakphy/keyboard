@@ -1,5 +1,5 @@
 import Foundation
-import KeyboardPinyin
+@testable import KeyboardPinyin
 import Testing
 
 struct LexiconTests {
@@ -15,6 +15,28 @@ struct LexiconTests {
         let engine = PinyinEngine(lexicon: index)
         #expect(engine.convert("yi").candidates.map(\.text) == ["已", "一", "𠮷"])
         #expect(engine.convert("y").candidates.first?.text == "已")
+    }
+
+    @Test func supplementalCollisionAllowsOneSyllableRefinement() throws {
+        let dict = """
+            bei dou xing\t北斗星\t8
+            # keyboard: supplementary phrases
+            bu dan xin\t不担心\t300
+            """
+        let lexicon = try testLexicon(dict)
+        let engine = PinyinEngine(lexicon: lexicon)
+        #expect(engine.convert("bdx").candidates.first?.text == "不担心")
+        for code in ["beidx", "bdoux", "bdxing"] {
+            #expect(engine.convert(code).candidates.first?.text == "北斗星")
+        }
+        let prefix = Array("bdoux".utf8)[...]
+        let suffix = Array("kanbdoux".utf8)[3...]
+        for (key, final) in [(prefix, false), (suffix, true)] {
+            let hash = key.reduce(Lexicon.seed, Lexicon.step)
+            #expect(lexicon.matches(key, hash: hash, boundaries: 0, limit: 2, isFinal: final).isEmpty)
+        }
+        let exact = PinyinEngine(lexicon: try testLexicon("bdoux\t自定义\t1\n" + dict))
+        #expect(exact.convert("bdoux").candidates.first?.text == "自定义")
     }
 
     @Test(arguments: [

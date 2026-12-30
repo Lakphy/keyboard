@@ -73,6 +73,72 @@ struct SentenceDecoderTests {
         #expect(!e.convert("bj", preceding: "桌面", afterDeletion: false).candidates.contains { $0.text == "上海" })
     }
 
+    @Test func confirmedAdjacencyIsSharedAcrossSpellingsAndInlineCompositions() throws {
+        let e = try engine()
+        let memory = ContinuationMemory()
+        e.continuationMemory = memory
+        e.learningEnabled = true
+        func words() -> [String] {
+            e.convert("ck", preceding: "输入法", afterDeletion: false).candidates.map(\.text)
+        }
+        let before = words()
+        #expect(before.first == "词库")
+        #expect(before.contains("参考"))
+        e.recordContinuation(after: "输入法", text: "参考")
+        #expect(words() == before)
+        e.recordContinuation(after: "输入法", text: "参考")
+        #expect(words().first == "参考")
+        #expect(e.convert("shurufack").candidates.first == Candidate("输入法参考", consumed: 9))
+        #expect(e.convert("ciku", preceding: "输入法", afterDeletion: false).candidates.first?.text == "词库")
+        for _ in 0..<4 { e.recordContinuation(after: "输入法", text: "北京") }
+        #expect(words().first == "参考")
+        #expect(!words().contains("北京"))
+        e.learningEnabled = false
+        #expect(words() == before)
+        #expect(e.convert("shurufack").candidates.first?.text == "输入法词库")
+        e.learningEnabled = true
+        e.personal = PersonalDictionary([("ck", "个人词条")])
+        #expect(words().first == "个人词条")
+        e.personal = PersonalDictionary()
+        memory.clear()
+        #expect(words() == before)
+    }
+
+    @Test func learnedSpellingCanStillUseADifferentReadingConfirmedInFull() throws {
+        let store = LearningStore(url: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        defer { store.clear() }
+        let e = try engine(store)
+        e.learningEnabled = true
+        e.continuationMemory = ContinuationMemory()
+        e.recordSelection(input: "ck", text: "词库")
+        func first() -> String? {
+            e.convert("ck", preceding: "输入法", afterDeletion: false).candidates.first?.text
+        }
+        for _ in 0..<2 {
+            #expect(first() == "词库")
+            e.recordSelection(input: "cankao", text: "参考")
+            e.recordContinuation(after: "输入法", text: "参考")
+        }
+        for _ in 0..<4 { e.recordContinuation(after: "输入法", text: "北京") }
+        #expect(first() == "参考")
+        #expect(e.convert("ck").candidates.first?.text == "词库")
+        e.personal = PersonalDictionary([("ck", "快捷短语")])
+        #expect(first() == "快捷短语")
+    }
+
+    @Test func contextualMemoryNeedsAStrongWinnerAndExactContext() {
+        let memory = ContinuationMemory()
+        for _ in 0..<2 { memory.record(after: "了解桌面", text: "布局") }
+        var row = ["背景", "布局"]
+        memory.prioritize(&row, after: "桌面")
+        #expect(row == ["背景", "布局"])
+        memory.prioritize(&row, after: "了解桌面")
+        #expect(row == ["布局", "背景"])
+        for _ in 0..<2 { memory.record(after: "了解桌面", text: "背景") }
+        memory.prioritize(&row, after: "了解桌面")
+        #expect(row == ["布局", "背景"])
+    }
+
     @Test func prefixFilterKeepsAliasesAndCustomSpellings() throws {
         let lexicon = try testLexicon()
         let prefixes = try #require(lexicon.prefixes)

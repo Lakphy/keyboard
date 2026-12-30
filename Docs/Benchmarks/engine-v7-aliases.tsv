@@ -1,0 +1,13 @@
+group	n	k	before	after	lost	gained
+all.mixed	2980	1	2735	2735	0	0
+all.mixed	2980	2	2909	2909	0	0
+all.mixed	2980	5	2949	2949	0	0
+all.repair	2980	1	0	0	0	0
+all.repair	2980	2	947	2087	0	1140
+all.repair	2980	5	2707	2707	0	0
+old-mixed-first.mixed	2735	1	2735	2735	0	0
+old-mixed-first.mixed	2735	2	2735	2735	0	0
+old-mixed-first.mixed	2735	5	2735	2735	0	0
+old-mixed-first.repair	2735	1	0	0	0	0
+old-mixed-first.repair	2735	2	947	2087	0	1140
+old-mixed-first.repair	2735	5	2501	2501	0	0

@@ -1,0 +1,5 @@
+source	unique	sample	history	train	tail	windows	window_history	window_train	repeat	unreadable	intents
+smooth	2068	2000	16	77	1897	1545	28	156	12	0	1349
+c3	550	550	15	47	487	403	13	83	0	0	307
+tnews	7762	2000	194	47	1723	1688	24	76	1	0	1587
+iflytek	7541	2000	373	21	1596	1808	71	66	4	0	1667

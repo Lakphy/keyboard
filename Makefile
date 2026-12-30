@@ -27,8 +27,8 @@ app: compile $(BUILD)/KeyboardMenu.tiff | $(BUILD)
 	xcrun actool --compile "$(abspath $(RES))" --platform macosx --minimum-deployment-target 27.0 \
 		--target-device mac --app-icon keyboard --output-partial-info-plist "$(abspath $(BUILD))/icons.plist" \
 		"$(abspath Packaging/keyboard.icon)"
-	cp Data/Language/contexts.kbl Data/Language/next.kbw Data/Language/links.kbt Data/Language/topics.kbs Data/Language/initials.kbr $(BUILD)/
-	cp $(BUILD)/contexts.kbl $(BUILD)/next.kbw $(BUILD)/links.kbt $(BUILD)/topics.kbs $(BUILD)/initials.kbr Data/characters.tsv Data/strokes.tsv Data/english.txt $(BUILD)/pinyin.kbd $(BUILD)/KeyboardMenu.tiff THIRD_PARTY_NOTICES.md "$(RES)/"
+	cp Data/Language/contexts.kbl Data/Language/next.kbw Data/Language/links.kbt Data/Language/written.kbt Data/Language/topics.kbs Data/Language/initials.kbr $(BUILD)/
+	cp $(BUILD)/contexts.kbl $(BUILD)/next.kbw $(BUILD)/links.kbt $(BUILD)/written.kbt $(BUILD)/topics.kbs $(BUILD)/initials.kbr Data/characters.tsv Data/strokes.tsv Data/english.txt $(BUILD)/pinyin.kbd $(BUILD)/KeyboardMenu.tiff THIRD_PARTY_NOTICES.md "$(RES)/"
 	plutil -lint "$(APP)/Contents/Info.plist"
 	codesign --force --sign - "$(APP)"
 	codesign --verify --strict --verbose=2 "$(APP)"

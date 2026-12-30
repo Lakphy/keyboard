@@ -25,8 +25,9 @@ def prepare(fetch, audit_history):
 def fingerprints(previous, current):
     hashes = holdout.fingerprints(previous, current)
     for version, engine in (("old", previous), ("new", current)):
-        path = engine[2].with_name("initials.kbr")
-        hashes.append((f"{version}_{path.name}", data.base.file_digest(path) if path.is_file() else "absent"))
+        for name in ("initials.kbr", "written.kbt"):
+            path = engine[2].with_name(name)
+            hashes.append((f"{version}_{path.name}", data.base.file_digest(path) if path.is_file() else "absent"))
     for name in ("v5.py", "v5_data.py", "holdout.py", "holdout_data.py", "blind.py", "blind_data.py"):
         hashes.append((name, data.base.file_digest(Path(__file__).with_name(name))))
     return hashes

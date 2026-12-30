@@ -5,6 +5,7 @@ import Foundation
 struct SentenceDecoder {
     let lexicon: Lexicon
     let model: AssociationModel
+    let memory: ContinuationMemory?
 
     struct Route {
         var cost: Double
@@ -240,11 +241,12 @@ struct SentenceDecoder {
         let margin = paths.dropFirst().first { !$0.text.hasSuffix(current) }.map { $0.cost - winner.cost } ?? 8
         let prior = min(3.5, 0.9 + 0.38 * max(0, margin))
         let repeated = prefix.hasSuffix(current)
-        let ranked = lexicon.rankInitials(letters, words: [], after: context, history: history,
+        var ranked = lexicon.rankInitials(letters, words: [], after: context, history: history,
                                           model: model, requireSupport: stem,
                                           sentencePrior: stem || repeated ? nil : (key, prior))
             .filter { !prefix.hasSuffix($0) }
         guard !ranked.isEmpty else { return paths }
+        memory?.prioritize(&ranked, after: context)
         var expanded: [Hypothesis] = []
         let mask = winner.mask | (1 << (n - 1))
         for (index, word) in ranked.prefix(4).enumerated() {

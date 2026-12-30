@@ -8,6 +8,7 @@ public struct AssociationModel: Sendable {
     private let topics: TopicIndex?
     let initials: InitialsIndex?
     private let links: WordLinkIndex?
+    private let written: WordLinkIndex?
     private let continuation: ContinuationIndex?
     private let shift: Int
     private let records: Int
@@ -16,6 +17,7 @@ public struct AssociationModel: Sendable {
     public let contextCount: Int
     public var hasInitials: Bool { initials != nil }
     public var hasTopics: Bool { topics != nil }
+    public var hasWrittenLinks: Bool { written != nil }
     public var hasWordLinks: Bool { links != nil }
     public var hasContinuations: Bool { continuation != nil }
     public enum Failure: Error { case corruptModel }
@@ -36,6 +38,7 @@ public struct AssociationModel: Sendable {
         initials = try? InitialsIndex(url: url.deletingLastPathComponent().appending(path: "initials.kbr"))
         topics = try? TopicIndex(url: url.deletingLastPathComponent().appending(path: "topics.kbs"))
         links = try? WordLinkIndex(url: url.deletingLastPathComponent().appending(path: "links.kbt"))
+        written = try? WordLinkIndex(url: url.deletingLastPathComponent().appending(path: "written.kbt"))
         continuation = try? ContinuationIndex(url: url.deletingLastPathComponent().appending(path: "next.kbw"))
     }
 
@@ -71,6 +74,12 @@ public struct AssociationModel: Sendable {
 
     func abbreviationEvidence(after context: String) -> [UInt64: Double] {
         var result = links?.evidence(after: context).mapValues { min(6.5, log1p(300 * $0)) } ?? [:]
+        if let written {
+            for (term, rate) in written.collocations(after: Self.history(context), allowPair: true) where rate >= 0.002 {
+                let gain = log1p(400 * rate)
+                result[term] = max(result[term] ?? 0, gain)
+            }
+        }
         for (term, hit) in topicEvidence(context, initials: true) where term > 65535 {
             let strength = 520 * hit.adjacent + 350 * hit.related
             if strength < 1.7 { continue }
@@ -162,12 +171,20 @@ public struct AssociationModel: Sendable {
                      recent: ContinuationMemory.RecentWords? = nil) -> [String] {
         guard history != 0, limit > 0 else { return [] }
         guard let links else { return predictions(history, limit: limit) }
-        let signals = history > 65535 && topics != nil ? predictionSignals(after: context) : nil
+        var signals = history > 65535 && topics != nil ? predictionSignals(after: context) : nil
         let familiarity = history >> 48 != 0 && signals?.isEmpty == false
             ? prior(history, length: 4) + gain(history: 0, next: history, length: 4) : nil
-        let hint = signals == nil ? nil : suggestions(history, limit: 1).first
+        // Unprompted predictions lack the disambiguating initials. Require a
+        // literal three-character match and weak conversational evidence.
+        if let familiarity, familiarity < 14, let written {
+            for (word, score) in written.collocations(after: history, allowPair: false) where score >= 0.006 {
+                signals?[word, default: TopicIndex.Signal()].adjacent += 1.2 * score
+            }
+        }
+        let known = suggestions(history, limit: 12)
+        let hint = signals == nil ? nil : known.first
         let protected = hint.flatMap { $0.source >= 2 && $0.key > 65535 ? $0.text : nil }
-        let row = links.rerank(context, baseline: predictions(history, limit: 9), limit: 9,
+        let row = links.rerank(context, baseline: predictions(history, limit: 9, known: known), limit: 9,
                                recent: recent, signals: signals ?? [:], protected: protected, familiarity: familiarity)
         guard history >> 48 != 0, (familiarity ?? 0) < 14, let initials else { return Array(row.prefix(limit)) }
         let ranked = initials.continuations(after: context, row: row, protected: protected)
@@ -178,7 +195,10 @@ public struct AssociationModel: Sendable {
     /// fill the row. Predictions never enter the unfiltered spelling list.
     func predictions(_ history: UInt64, limit: Int) -> [String] {
         guard history != 0, limit > 0 else { return [] }
-        let known = suggestions(history, limit: 12)
+        return predictions(history, limit: limit, known: suggestions(history, limit: 12))
+    }
+
+    private func predictions(_ history: UInt64, limit: Int, known: [Suggestion]) -> [String] {
         guard let observed = continuation?.lookup(history), !observed.isEmpty else {
             return known.prefix(limit).map(\.text)
         }

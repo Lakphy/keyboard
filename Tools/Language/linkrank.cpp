@@ -110,5 +110,6 @@ int main(int argc, char** argv) {
     out.write(reinterpret_cast<char*>(index.data()),index.size());
     out.write(reinterpret_cast<char*>(lists.data()),lists.size());
     out.write(prior,sizeof(prior));
+    out.close();
     std::cerr << rows.size() << " keys, " << bytes << " bytes\n";
 }

@@ -39,6 +39,8 @@ keyboard 的内置拼音词库、汉字数据及二进制索引由下列开放�
 
 离线处理使用 BYVoid 及 OpenCC 贡献者的 [OpenCC 1.1.9 TSCharacters 字符映射](https://github.com/BYVoid/OpenCC/blob/ver.1.1.9/data/dictionary/TSCharacters.txt)，取首个简化字。原表不随应用分发。[Apache License 2.0](https://github.com/BYVoid/OpenCC/blob/ver.1.1.9/LICENSE) 全文见下文。
 
+`Data/Language/written.kbt` 沿用上文相同的 100,000 篇中文维基百科文章、OpenCC 字符映射及项目拼音、口语词表。使用 `Tools/Language/written.py` 复用上述分词流程，提取相邻两至三个字与后续整词的共现，过滤、折扣并量化为独立的 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) 衍生数据文件，署名和条目历史同上。
+
 ### 简拼词典与上下文向量
 
 `Data/Language/initials.tsv` 与 `Data/Language/initials.kbr` 两个独立数据文件采用 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) 提供。它们沿用上文的中文维基百科、OpenCC、拼音词表和口语来源及署名，另取以下词表。

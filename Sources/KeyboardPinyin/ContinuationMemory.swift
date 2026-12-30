@@ -14,10 +14,17 @@ public final class ContinuationMemory: Sendable {
         let weight: Double
         let step: Int
         let direct: Bool
+        let directWeight: Double?
+
+        // Older files only identified the most recent match. Its total
+        // weight can include observations of many longer contexts.
+        var directEvidence: Double { directWeight ?? (direct ? 1 : 0) }
 
         // Age by subsequent confirmations, never by queries or time away.
+        func decay(at now: Int) -> Double { exp2(-Double(now - step) / 256) }
+
         func strength(at now: Int) -> Double {
-            weight * exp2(-Double(now - step) / 256)
+            weight * decay(at: now)
         }
 
         func encode(to encoder: Encoder) throws {
@@ -25,6 +32,7 @@ public final class ContinuationMemory: Sendable {
             try data.encode(text, forKey: .text)
             try data.encode(weight, forKey: .weight)
             try data.encode(direct, forKey: .direct)
+            try data.encodeIfPresent(directWeight, forKey: .directWeight)
             // Persist a coarse age, not an ordering of the user's individual commits.
             try data.encode(1 + ((step - 1) / 16) * 16, forKey: .step)
         }
@@ -39,10 +47,10 @@ public final class ContinuationMemory: Sendable {
         static func empty() -> Self { Self(version: 1, salt: UUID().uuidString) }
 
         // Longest history first. No adjacent text from the host document is needed.
-        func keys(for context: String) -> [String] {
+        func keys(for context: String, limit: Int = 4) -> [String] {
             let tail = context.unicodeScalars.suffix(4)
             guard !tail.isEmpty, tail.allSatisfy({ $0.properties.isIdeographic }) else { return [] }
-            return tail.indices.map { index in
+            return tail.indices.prefix(limit).map { index in
                 let bytes = Data((salt + String(tail[index...])).utf8)
                 return Data(SHA256.hash(data: bytes).prefix(16)).base64EncodedString()
             }
@@ -54,9 +62,13 @@ public final class ContinuationMemory: Sendable {
             step += 1
             for (depth, key) in keys.enumerated() {
                 var choices = histories[key] ?? []
-                let previous = choices.first { $0.text == text }?.strength(at: step) ?? 0
+                let previous = choices.first { $0.text == text }
+                let factor = previous?.decay(at: step) ?? 0
+                let total = min(8, (previous?.weight ?? 0) * factor + 1)
+                let exact = min(8, (previous?.directEvidence ?? 0) * factor + (depth == 0 ? 1 : 0))
                 choices.removeAll { $0.text == text }
-                choices.insert(Choice(text: text, weight: min(8, previous + 1), step: step, direct: depth == 0), at: 0)
+                choices.insert(Choice(text: text, weight: total, step: step, direct: depth == 0,
+                                      directWeight: exact > 0 ? exact : nil), at: 0)
                 if choices.count > choicesPerKey {
                     let now = step
                     // Keep a slot for the newest choice even if alternatives are frequent.
@@ -144,7 +156,8 @@ public final class ContinuationMemory: Sendable {
                       key.utf8.count == 24 && Data(base64Encoded: key)?.count == 16
                       && (1...choicesPerKey).contains(choices.count)
                       && choices.allSatisfy {
-                          validWord($0.text) && (1...8).contains($0.weight) && $0.step > 0 && $0.step <= saved.step
+                          validWord($0.text) && (1...8).contains($0.weight)
+                              && (0...$0.weight).contains($0.directEvidence) && $0.step > 0 && $0.step <= saved.step
                       }
                   }) else { return nil }
             return saved
@@ -234,6 +247,30 @@ public final class ContinuationMemory: Sendable {
         let current = state.withLock { $0 }
         let ranked = current.snapshot.predictions(after: context, baseline: baseline, topics: current.topics)
         return Array(ranked.prefix(limit))
+    }
+
+    /// A word confirmed using full Pinyin can guide the next abbreviation.
+    /// Only rerank verified readings in this group. An unrelated frequent
+    /// continuation cannot take a slot or suppress a same-code preference.
+    func prioritize(_ row: inout [String], after context: String) {
+        guard row.count > 1, context.unicodeScalars.dropFirst().first != nil else { return }
+        let snapshot = state.withLock { $0.snapshot }
+        guard !snapshot.histories.isEmpty, let key = snapshot.keys(for: context, limit: 1).first,
+              let choices = snapshot.histories[key] else { return }
+        var best = 0.0, rival = 0.0, winner = 0
+        for choice in choices where choice.directEvidence > 0 {
+            guard let i = row.firstIndex(of: choice.text) else { continue }
+            let value = choice.directEvidence * choice.decay(at: snapshot.step)
+            if value > best {
+                rival = best
+                best = value
+                winner = i
+            } else {
+                rival = max(rival, value)
+            }
+        }
+        guard winner > 0, best >= 1.8, best > rival * 1.15 else { return }
+        row.insert(row.remove(at: winner), at: 0)
     }
 
     public func clear() {

@@ -23,6 +23,8 @@ std::unordered_set<K> dictionary;
 std::vector<U> span;
 std::vector<bool> boundary;
 uint64_t tokens = 0, rows = 0;
+// Written backoff only looks up two- and three-character literal suffixes.
+bool adjacentOnly = false;
 constexpr size_t alphabet = 0xa000 - 0x4e00;
 std::array<U,alphabet> seenChar{}, standalone{}, terminal{};
 
@@ -61,8 +63,9 @@ void finish() {
             for (size_t j=i;j<i+width;++j) value = (value<<15) | (span[j]-0x4dff);
             value = (value<<2) | (whole ? 2 : 0) | (i+width==n);
             ++tokens;
-            for (size_t length=1;length<=3 && length<=i;++length)
+            for (size_t length=adjacentOnly ? 2 : 1;length<=3 && length<=i;++length)
                 emit(pack(i-length,i),value);
+            if (adjacentOnly) continue;
             // Conditioned triggers are lexical units, not arbitrary
             // overlapping substrings. Training uses explicit boundaries.
             K seen[8];
@@ -151,7 +154,8 @@ void summarize(std::vector<Event>& data) {
 int main(int argc,char** argv) {
     std::ios::sync_with_stdio(false);
     std::string line;
-    for (int arg=1;arg<argc;++arg) {
+    adjacentOnly=argc>1 && std::string(argv[1])=="--adjacent-only";
+    for (int arg=adjacentOnly ? 2 : 1;arg<argc;++arg) {
         std::ifstream file(argv[arg]);
         if (!file) return 1;
         while (std::getline(file,line)) {
@@ -159,6 +163,7 @@ int main(int argc,char** argv) {
             if (a==line.npos || b==line.npos || line[0]=='#') continue;
             read(line.substr(a+1,b-a-1),true);
         }
+        if (file.bad()) return 1;
     }
     if (dictionary.empty()) return 2;
     for (size_t i=0;i<shards;++i) {
