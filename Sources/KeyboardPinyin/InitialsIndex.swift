@@ -236,3 +236,40 @@ extension InitialsIndex {
         } catch { return [] }
     }
 }
+
+extension InitialsIndex {
+    /// Read only the vectors for words the decoder actually found at this
+    /// edge. Computing the entire initials group here is wasteful when an
+    /// exact spelling has narrowed hundreds of readings down to two or three.
+    func wordLifts(_ key: ArraySlice<UInt8>, head: Word, options: [Word],
+                   after context: @autoclosure () -> String) -> [UInt64: Double]? {
+        let count = head.boundaries.nonzeroBitCount
+        guard (2...4).contains(count) else { return nil }
+        var code: UInt64 = 4 << 48
+        var spelling: UInt64 = 0
+        for (i, c) in key.enumerated() where head.boundaries & (1 << i) != 0 {
+            spelling = (spelling << 8) | UInt64(c)
+        }
+        code |= spelling
+        return try? file.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> [UInt64: Double]? in
+            guard let range = try rows(code, bytes) else { return nil }
+            var wanted: [UInt64] = []
+            for word in options.prefix(14) where word.match == head.match && word.boundaries == head.boundaries
+                    && word.text.utf8.count == count * 3 {
+                wanted.append(AssociationModel.history(word.text))
+            }
+            guard !wanted.isEmpty else { return nil }
+            var vector: Vector?
+            var result = [UInt64: Double]()
+            for p in Swift.stride(from: range.lowerBound, to: range.upperBound, by: Self.stride) {
+                let word = bytes.rankKey(p)
+                guard wanted.contains(word), bytes.rankLog(p + 10) > 0 else { continue }
+                if vector == nil { vector = try encode(context(), bytes: bytes) }
+                guard let vector else { return nil }
+                result[word] = Double(vector.dot(bytes, p))
+                if result.count == wanted.count { break }
+            }
+            return result
+        }
+    }
+}

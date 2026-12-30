@@ -3,7 +3,8 @@
     python3 -B Tests/Regression/correction.py --output build/correction/results
 
 Default: compare off/on in one binary, counting only candidates that consume
-the spelling. --baseline-tool compares visible strings with a legacy binary
+the spelling. --baseline-dir compares two enabled engines with their own
+models and dictionaries. --baseline-tool compares visible strings with a legacy binary
 instead, including prefix candidates. Both runs have empty learning state.
 Every distinct single edit of each fixed word counts, even if it forms a valid
 different word. This is a synthetic diagnostic, not a typing-frequency model.
@@ -116,7 +117,7 @@ def classify(codes):
     return groups, conflicts
 
 
-def paired(inputs, tool, index, model):
+def corrections(inputs, tool, index, model):
     """Keep empty slots for prefix candidates in both rankings."""
     data = "".join(f"{context}\t{code}\n" for context, code in inputs)
     raw = subprocess.check_output([tool, "check-correction", index, model], input=data, encoding="utf-8")
@@ -127,14 +128,26 @@ def paired(inputs, tool, index, model):
         for p in pairs
     ):
         raise ValueError("Expected one pair of candidate lists per spelling")
-    print("同一引擎关闭与开启纠错，按一次选词能完整上屏计分")
     return zip(*pairs)
+
+
+def paired(inputs, tool, index, model, baseline_dir=None):
+    off, current = corrections(inputs, tool, index, model)
+    if baseline_dir is None:
+        print("同一引擎关闭与开启纠错，按一次选词能完整上屏计分")
+        return off, current
+    print("新旧引擎各自开启纠错，按一次选词能完整上屏计分")
+    _, previous = corrections(inputs, baseline_dir / "keyboard-tool", baseline_dir / "pinyin.kbd",
+                              baseline_dir / "contexts.kbl")
+    return previous, current
 
 
 def main():
     parser = argparse.ArgumentParser(description="固定拼音单次误触与正常输入保护测试")
     parser.add_argument("--tool", type=Path, default=ROOT / ".build/release/keyboard-tool")
-    parser.add_argument("--baseline-tool", type=Path)
+    baseline = parser.add_mutually_exclusive_group()
+    baseline.add_argument("--baseline-tool", type=Path)
+    baseline.add_argument("--baseline-dir", type=Path, help="旧版程序、词典索引和模型所在目录")
     parser.add_argument("--index", type=Path, default=ROOT / "build/pinyin.kbd")
     parser.add_argument("--model", type=Path, default=ROOT / "build/contexts.kbl")
     parser.add_argument("--output", type=Path, help="保存逐项候选和汇总 TSV 的目录")
@@ -154,7 +167,7 @@ def main():
         old = associate(cases, args.baseline_tool, args.index, args.model)
         new = associate(cases, args.tool, args.index, args.model)
     else:
-        old, new = paired([(c.context, c.code) for c in cases], args.tool, args.index, args.model)
+        old, new = paired([(c.context, c.code) for c in cases], args.tool, args.index, args.model, args.baseline_dir)
     groups = defaultdict(list)
     rows = [[*Case._fields, "collision", "rank", "baseline_rank", "candidates", "baseline_candidates"]]
     for c, before, after in zip(cases, old, new):

@@ -85,9 +85,11 @@ public final class PinyinEngine: ContextualConversionEngine {
         let count = min(limit, 9)
         let local = learningEnabled ? continuationMemory : nil
         let baseline = languageModel?.predictions(
-            history, after: context, limit: local == nil ? count : 9, recent: local?.recentWords()
+            history, after: context, limit: 9, recent: local?.recentWords()
         ) ?? []
-        return local?.predictions(after: context, baseline: baseline, limit: count) ?? baseline
+        let row = lexicon.continuations(after: context, baseline: baseline)
+        if let local { return local.predictions(after: context, baseline: row, limit: count) }
+        return count < row.count ? Array(row.prefix(count)) : row
     }
 
     /// Only call after the client has confirmed an adjacent Chinese commit.
@@ -101,7 +103,11 @@ public final class PinyinEngine: ContextualConversionEngine {
     }
 
     public var personal = PersonalDictionary()
-    public var learningEnabled = false
+    public var learningEnabled = false {
+        didSet {
+            if learningEnabled != oldValue { learning?.setActive(learningEnabled) }
+        }
+    }
     public var correctionEnabled = true
     public var catalog: CharacterCatalog?
     public var strokes: StrokeIndex?
@@ -213,13 +219,9 @@ public final class PinyinEngine: ContextualConversionEngine {
         return Conversion(markedText: result.markedText, candidates: words)
     }
 
-    private struct Route {
-        var cost: Double
-        var text: String
-        var mask: UInt64
-        var end: Int
-        var head: Word?
-    }
+    private typealias Route = SentenceDecoder.Route
+    private typealias Edge = SentenceDecoder.Edge
+    private typealias Hypothesis = SentenceDecoder.Hypothesis
 
     /// Revisit only the winning path. An alternate word can replace an
     /// ambiguous segment without making the user commit the prefix and retype
@@ -306,9 +308,14 @@ public final class PinyinEngine: ContextualConversionEngine {
             for start in (0..<n).reversed() {
                 var hash = Lexicon.seed
                 var typedHash = Lexicon.seed
-                for i in start..<n {
+                // A user spelling can be absent from the compiled prefix table.
+                // Keep those lengths reachable even after v/u normalization.
+                let lengths = (lexicon.prefixes?.lengths(keys, from: start) ?? UInt64.max) | personal.lengths
+                let last = min(n, start + 64 - lengths.leadingZeroBitCount)
+                for i in start..<last {
                     hash = Lexicon.step(hash, keys[i])
                     if literalShortcuts { typedHash = Lexicon.step(typedHash, typed[i]) }
+                    if lengths & (1 << (i - start)) == 0 { continue }
                     let end = i + 1
                     if start > 0 && routes[end] == nil { continue }
                     let key = keys[start..<end]
@@ -395,7 +402,12 @@ public final class PinyinEngine: ContextualConversionEngine {
                     // within a dictionary word, never for standalone "er".
                     let suffixBonus: Double = end == n && primary.match == .exact &&
                         primary.boundaries != 1 && primary.text.hasSuffix("儿") ? 2.5 : 0
-                    let cost = next.cost + 19 - log(Double(max(1, primary.frequency))) + penalty - suffixBonus
+                    // An attested whole reading is stronger evidence than a
+                    // split through one very common homophone. Keep the boost
+                    // bounded so rare names cannot monopolize short inputs.
+                    let whole: Double = start == 0 && end == n && primary.match == .exact
+                        && primary.boundaries.nonzeroBitCount >= 3 && primary.frequency >= 50 ? 2.5 : 0
+                    let cost = next.cost + 19 - log(Double(max(1, primary.frequency))) + penalty - suffixBonus - whole
                     if !edges.isEmpty {
                         edges[start].append(Edge(end: end, cost: cost, head: primary))
                     }
@@ -461,8 +473,26 @@ public final class PinyinEngine: ContextualConversionEngine {
         func add(_ text: String, _ end: Int) {
             if seen.insert(text) { result.append(Candidate(text, consumed: ends[end - 1])) }
         }
-        let learned = learningEnabled ? learning?.preferred(for: input) : nil
-        if let learned { add(learned, n) }
+        // Explicit entries take precedence, including when an older selection
+        // was saved for this spelling before the shortcut existed.
+        let learnedWords = learningEnabled && !personalized ? learning?.ranked(for: input) ?? [] : []
+        let learned = learnedWords.first
+        if let learned {
+            // A global preference for "bj" must not suppress a different
+            // reading with strong local evidence. Keep both available.
+            if history != 0, !preferComplete, !retryAfterDeletion, forced == 0,
+               (2...4).contains(n), full.first?.match == .short,
+               full.first?.boundaries.nonzeroBitCount == n, let model = languageModel, model.initials != nil,
+               let first = lexicon.rankInitials(keys, words: full, after: preceding, history: history,
+                                                model: model, requireSupport: true).first {
+                // Consult confirmed adjacent choices only within the set
+                // of words known to match this exact code.
+                let eligible = [first] + learnedWords.filter { $0 != first }
+                let remembered = continuationMemory?.predictions(after: preceding, baseline: eligible, limit: 9)
+                add(remembered?.first(where: eligible.contains) ?? first, n)
+            }
+            add(learned, n)
+        }
         func addNamedSymbols(_ text: String) {
             if let symbols = Self.namedSymbols[text] {
                 for symbol in symbols { add(symbol, n) }
@@ -500,7 +530,9 @@ public final class PinyinEngine: ContextualConversionEngine {
             if let first = initials.first {
                 add(first, n)
             } else {
-                rescored = decode(model: model, edges: edges, routes: routes, keys: keys, history: history)
+                let decoder = SentenceDecoder(lexicon: lexicon, model: model)
+                rescored = decoder.decode(edges: edges, routes: routes, keys: keys, history: history,
+                                          preceding: preceding, expandTail: !preferComplete && !retryAfterDeletion && forced == 0)
                 if let best = rescored.first { add(best.text, n) }
             }
         }
@@ -511,6 +543,7 @@ public final class PinyinEngine: ContextualConversionEngine {
         if let top = result.first, let symbol = Self.emoji[top.text] { add(symbol, n) }
         for word in initials.dropFirst() { add(word, n) }
         for word in secondaryInitials { add(word, n) }
+        for word in learnedWords.dropFirst() { add(word, n) }
         // Keep the ordinary single-character choice. A suggested whole word
         // must not become a global one-letter shortcut when the user picks it.
         if n == 1, history != 0, !personalized, learned == nil, forced == 0,
@@ -784,188 +817,5 @@ extension PinyinEngine: CandidateRefining {
     public func annotation(for candidate: Candidate, category: CandidateCategory) -> String? {
         guard category == .structure else { return nil }
         return catalog?.structure(of: candidate.text)
-    }
-}
-
-private extension PinyinEngine {
-    struct Edge {
-        var end: Int
-        var cost: Double
-        var head: Word
-    }
-
-    struct Hypothesis {
-        var text: String
-        var history: UInt64
-        var cost: Double
-        var mask: UInt64
-        var complete: Bool
-    }
-
-    /// A bounded beam over viable segmentations and homophones. Edge costs
-    /// are expressed relative to the cheapest suffix at the same byte offset.
-    /// Thus a partial path and a longer one can compete on the same scale.
-    private func decode(model: AssociationModel, edges: [[Edge]], routes: [Route?],
-                        keys: [UInt8], history: UInt64) -> [Hypothesis] {
-        let n = keys.count
-        let width = n <= 24 ? 8 : 5
-        let allowShortAlternates = n > 4
-        var beam = [[Hypothesis]](repeating: [], count: n + 1)
-        beam[0] = [Hypothesis(text: "", history: history == 0 ? AssociationModel.beginning : history, cost: 0, mask: 0, complete: true)]
-        let hints = history != 0 ? model.suggestions(history, limit: 16) : []
-        let single = routes[0]?.end == n
-        // A run of fully spelled multi-character words has stronger lexical
-        // evidence than a sentence assembled from isolated characters.
-        var wholeWords = true
-        var cursor = 0
-        while cursor < n {
-            guard let route = routes[cursor], let head = route.head, head.match == .exact,
-                  head.boundaries != 1 else { wholeWords = false; break }
-            cursor = route.end
-        }
-        for start in 0..<n where !beam[start].isEmpty {
-            guard let route = routes[start], let anchor = route.head else { return [] }
-            // Histories are ordered by cost. Keep the beam broad where
-            // ambiguous, but avoid scoring unlikely tails at every edge.
-            let ceiling = beam[start][0].cost + 6.5
-            let viable = edges[start].filter { edge in
-                if edge.end == route.end { return true }
-                guard !single else { return false }
-                if edge.head.match == .partial && edge.head.boundaries == 1 && anchor.match == .short {
-                    return edge.cost - route.cost <= 11
-                }
-                // Keep a strong mixed word intact. An extremely rare abbreviation
-                // can instead represent two common words, e.g. xq + bj.
-                if anchor.match == .short && anchor.frequency < 30 && edge.head.match == .short {
-                    return edge.head.frequency >= 300 && edge.cost - route.cost <= 11
-                }
-                if anchor.match == .short && anchor.frequency >= 500 &&
-                    (edge.end >= route.end || route.mask & (1 << edge.end) == 0) { return false }
-                // A frequent complete word should not be broken into unrelated
-                // fragments just because an informal corpus likes the suffix.
-                if anchor.match == .exact && anchor.frequency >= 4_000 &&
-                    anchor.boundaries != 1 && edge.end < route.end &&
-                    (anchor.frequency >= 15_000 || route.mask & (1 << edge.end) == 0) { return false }
-                return edge.head.match == .exact && edge.cost - route.cost <= 11
-            }.sorted { $0.cost < $1.cost }
-            // Near the front of the beam use whole-word collocations as
-            // extra evidence, including when the leading reading is ambiguous.
-            // Never promote an unseen spelling or change the consumed bytes.
-            let links = start > 0 && viable.contains(where: { $0.head.boundaries != 1 })
-                ? beam[start].prefix(3).map { model.suggestions($0.history, limit: 8, curatedOnly: true) } : []
-            for edge in viable.prefix(3) {
-                let head = edge.head
-                let key = keys[start..<edge.end]
-                let stem = head.match == .partial && head.boundaries == 1
-                let limit = start == 0 && history != 0 ? 48 : (stem && allowShortAlternates ? 24 : 14)
-                let options = lexicon.matches(key, hash: key.reduce(Lexicon.seed, Lexicon.step),
-                    boundaries: head.boundaries, limit: limit, isFinal: edge.end == n || stem)
-                // A user word anywhere on the preferred path is authoritative.
-                guard options.contains(where: { $0.text == head.text && $0.frequency == head.frequency }) else {
-                    if edge.end == route.end { return [] }
-                    continue
-                }
-                let delta = edge.cost - route.cost
-                let compound = wholeWords && head.match == .exact && head.boundaries != 1
-                var intrinsicHead: Double?
-                for word in options where word.match == head.match && word.boundaries == head.boundaries {
-                    let novel = word.text != head.text
-                    // Even two pairs of initials supply a useful context for
-                    // the second pair. Never reorder a bare four-letter alias.
-                    let shortTail = n == 4 && start > 0 && edge.end == n && head.match == .short
-                    if novel && head.match != .exact && history == 0 && !allowShortAlternates && !shortTail { continue }
-                    let prior = log(Double(head.frequency) / Double(max(1, word.frequency)))
-                    var bonus = 0.0
-                    if start == 0, let rank = hints.firstIndex(where: { $0.text == word.text }) {
-                        let source = hints[rank].source
-                        bonus = (source == 3 ? (word.match == .short ? 15.0 : 8.5) : source == 2 ? 4.7 : source == 1 ? 2.1 : 1.0)
-                            / (1 + Double(rank) * 0.09)
-                    }
-                    if novel && prior > (bonus > 0 ? 10 : 7.5) { continue }
-                    let size = word.text.unicodeScalars.count
-                    let prefix = size > 4 ? AssociationModel.history(String(word.text.unicodeScalars.prefix(4)))
-                        : AssociationModel.history(word.text)
-                    let suffix = size > 4 ? AssociationModel.history(word.text) : prefix
-                    let strong = size > 1 && head.frequency >= 500
-                    // A character's prior is centered on a common frequency
-                    // in the training set. Remove the resulting length bias:
-                    // splitting one syllable into two must pay for both. Use
-                    // the same prior for a phrase and its component readings.
-                    let length = min(size, 4)
-                    let charPrior = model.prior(prefix, length: length)
-                    let background = charPrior * 0.8 - Double(length) * 5.1
-                    let lexical: Double
-                    if word.match == .short { lexical = 0.45 }
-                    else if compound && bonus == 0 { lexical = 0.55 }
-                    else { lexical = strong && bonus == 0 ? 0.75 : 0.32 }
-                    var cost = delta * 0.31 + prior * lexical - background - bonus
-                    // Subtract part of the phrase's context-free likelihood
-                    // from its contextual score. This cancels the bias toward
-                    // conversational words without suppressing cross-word
-                    // evidence. Center on the head so the original path keeps
-                    // its cost when compared with a different segmentation.
-                    let strongTerm = compound && !single && size == 2 && !novel && word.frequency >= 1000
-                    if (compound && options.count > 1) || strongTerm {
-                        let cohesion = model.gain(history: 0, next: prefix, length: length)
-                        if strongTerm {
-                            // A frequent written term may be almost absent
-                            // from chat. Compensate only the leading exact
-                            // reading in a sequence of full words. The log
-                            // scales are comparable for equal-length terms.
-                            let gap = log(Double(word.frequency)) - charPrior - cohesion
-                            cost -= min(6, max(0, gap - 5))
-                        }
-                        let intrinsic = background + cohesion
-                        if let intrinsicHead {
-                            cost += (single ? 0.8 : 0.5) * (intrinsic - intrinsicHead)
-                        } else {
-                            intrinsicHead = intrinsic
-                        }
-                    }
-                    // The sentence boundary is only a weak signal after a
-                    // committed prefix. Three Hanzi completely determine the
-                    // four-gram ending, regardless of earlier hypotheses.
-                    let ending: Double
-                    if edge.end != n { ending = 0 }
-                    else if !single { ending = 1 }
-                    else if size > 1 { ending = 0.45 }
-                    else { ending = history > 65535 ? 0.16 : 0 }
-                    if ending > 0 && size >= 3 {
-                        cost -= ending * model.gain(history: suffix, next: AssociationModel.ending, length: 1)
-                    }
-                    for (offset, step) in beam[start].enumerated() {
-                        // A stem can match many syllables. Explore its lower
-                        // frequency alternatives only on the leading paths.
-                        if step.cost > ceiling || (novel && word.match == .partial && offset >= 2) { break }
-                        let nextHistory = (step.history << (16 * size)) | suffix
-                        var transition = model.gain(history: step.history, next: prefix, length: length)
-                        if offset < links.count, size > 1,
-                           let pair = links[offset].first(where: { $0.text == word.text }) {
-                            transition += pair.source == 3 ? 4.2 : 2.5
-                        }
-                        if ending > 0 && size < 3 {
-                            transition += ending * model.gain(history: nextHistory, next: AssociationModel.ending, length: 1)
-                        }
-                        // Charge once on entering a mixed path. An exact
-                        // sentence should not lose to an accidental acronym.
-                        let mixed = step.complete && word.match != .exact ? 4.0 : 0
-                        let score = step.cost + cost - transition + mixed
-                        if beam[edge.end].count == width, let last = beam[edge.end].last, last.cost <= score { continue }
-                        let text = step.text + word.text
-                        if let same = beam[edge.end].firstIndex(where: { $0.text == text }) {
-                            if beam[edge.end][same].cost <= score { continue }
-                            beam[edge.end].remove(at: same)
-                        }
-                        let next = Hypothesis(text: text, history: nextHistory,
-                            cost: score, mask: step.mask | (word.boundaries << start),
-                            complete: step.complete && word.match == .exact)
-                        let position = beam[edge.end].firstIndex { $0.cost > score } ?? beam[edge.end].endIndex
-                        beam[edge.end].insert(next, at: position)
-                        if beam[edge.end].count > width { beam[edge.end].removeLast() }
-                    }
-                }
-            }
-        }
-        return beam[n]
     }
 }

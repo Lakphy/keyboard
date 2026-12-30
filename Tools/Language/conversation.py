@@ -1,11 +1,13 @@
 """Mine common, self-contained 3–4 Hanzi turns from the training n-gram counts."""
 
+from itertools import product
 from pathlib import Path
 import struct
 
 ROOT = Path(__file__).resolve().parents[2]
 COUNTS = ROOT / "build/association/counts.bin"
 OUTPUT = ROOT / "Data/Language/conversation.tsv"
+SUPPLEMENT_OUTPUT = ROOT / "Data/Language/spoken.tsv"
 
 # Positive editorial review of the training candidates. Frequent windows like
 # 日快乐 and 什么时 are fragments. Names and quotations are also out of scope.
@@ -80,6 +82,151 @@ REVIEWED = """
 """
 
 
+# A second, lower-weight layer. These complete turns passed the same
+# training-count filters and a separate review for names and fragments.
+SUPPLEMENT = """
+真的是 应该是 亲爱的 好像是 最重要 你开心 笑死我 只能说 分手了 正能量 关注你 估计是 你才是 所以说
+关注我 给你买 你不懂 你有没有 这么可爱 一直都是 问题是 你男朋友 我男朋友 只有你 好可怜 不带我
+要幸福 不能说 我不管 不告诉你 我身边 给我买 会说话 过分了 给你带 应该有 感觉到 想我了 你厉害
+不说话 不喜欢你 手机壳 太帅了 不存在的 笑死了 我就去 上厕所 有那么多 肯定有 怎么感觉 要相信
+你想多了 累死了 应该说 我在想 遇到了 大晚上的 异地恋 你女朋友 给大家 瑟瑟发抖 我等着
+要结婚了 我说了 我没说 原谅你 有机会的 好喜欢你 去广州 我请你吃 你告诉我 你这么说 我女朋友
+带你吃 看多了 都说了 你不觉得 怎么没有 长得好看 好可怕 睡觉去 要坚持 关心你 赶紧的 热死了
+我睡觉 年纪大了 这种东西 你在家 很羡慕 会好起来 你懂得 我觉得是 不理你 很喜欢你 继续睡
+有勇气 越来越美 要小心 你忘了 你的照片 你不喜欢 怎么觉得 我看到你 去健身 我去吃 来武汉
+给我介绍 告诉他 你变了 可以给你 后悔了 晚安了 我努力 你懂我 浪费了 我出去 为了你 老师说
+不允许 的确是 剪短发 在南京 有这么多 找到你 我去了 在考虑 给我一个 一定去 想起我 不行吗
+下午去 不敢看 开心的事 不嫌弃 太对了 在我家 不出门 来接我 不敢说 长胖了 你等着 更新了
+你愿意 一个朋友 准备了 离开了 没事吧 网上买 睡觉啦 跟你讲 决定了 失败了 看情况 梦见你
+我上班 我很好 安慰你 我哪有 有活动 佩服你 洗洗睡吧 我也希望 不放假 抢不到 在这儿 很无奈
+不科学 不敢吃 必须得 不解释 好奇怪 不影响 发烧了 超级棒 不然呢 我只想说 老师好 好累啊
+当然了 学会了 超级可爱 在医院 没兴趣 身边的人 回成都 一星期 我好饿 快去睡 不敢去 来学校
+说清楚 直接说 记错了 有工作 再说了 我的手机 我喜欢吃 满足了 太长了 真厉害 最好是 有机会去
+下大雨 你也快乐 等到你 在想你 还在想 一般吧 多运动 应该没有 不敢想 去武汉 不早说 说错了
+好可惜 都挺好 像你一样 来深圳 能做到 这天气 好尴尬 冷死了 出太阳 想太多了 很努力 如果没有
+不后悔 有经验 长得像 看照片 提醒你 回宿舍 没抢到 要多少 运气好 好早啊 桌子上 一个礼拜
+飞机上 来重庆 真的很难 在国内 吃过了 我教你 不习惯 我尽量 遇见了 我害怕 不生气 有同感
+辞职了 想起你 不安全 好天气 好快啊 新衣服 有好吃的 我也想问 不辛苦 不喝酒 我没吃 躺在床上
+去哪玩 没办法啊 我问你 根本没有 在办公室 跟他说 过来玩 不看了 别说话 经常去 没想好 有意见
+在图书馆 来杭州 我也这样 没信号 多少年 什么专业 准备买 猜对了 过来吧 实在不行 你会发现
+玩几天 我去过 小伙伴们 你看过 吃泡面 很感动 看了下 这个时间 周末去 来西安 好麻烦 看心情
+什么软件 我明白 很便宜 没睡好 还在等 去图书馆 不太懂 去健身房 在长沙 有时间去 休息好
+有压力 有能力 没出去 写完了 不管了 吹空调 洗完澡 已经过了 去过了 回国了 坚持住
+我的也是 你的手机 别的地方 有假期 刚买了 想吃啥 在国外 去超市 回上海 还来得及 不得不说
+在哪里买 好紧张 好神奇 在家呢 没下雨 不负责 跟着你 等着吧 想见你 住的地方 我懂了 这么开心
+不考虑 大过年的 不甘心 太麻烦 好纠结 跟着我 我懂你 戴口罩 担心你 再见了 没买到 还在家
+你放心 一起去看 去云南 不简单 三个小时 可以回家 想去哪 这家店 有想法 看比赛 跟你聊 我吃过
+来南京 很幸运 看懂了 太过分了 要下雨 不满意 我笑了 我爱吃 长高了 只能这样 到上海 说对了
+快去看 没试过 在南方 去游泳 没听到 一直都有 没忍住 哪个区 等着看 别担心 怎么想的 太无聊了
+我才发现 这个想法 回广州 不要在意 在哪里看 要毕业了 去海边 好冷啊 马上去 去西藏 都没见过
+还没见过 问题来了 别告诉我 考虑下 来厦门 在郑州 陪你一起 搬家了 去青岛 一起去吃 都没时间
+回武汉 你负责 在外地 下载了 长这么大 没机会了 好像不是 谁家的 刚下班 不担心 怎么这样 什么都有
+天天快乐 不熬夜 有事情 不支持 到哪儿 第一次去 上夜班 没心情 回重庆 四个小时 还没回家 不打扰
+太好听 下一句 还要继续 看天气 睡得好 我也一样 你再说 去旅游了 去长沙 不是今天 考驾照 明天继续
+太慢了 现在想想 地铁上 没有看过 还早呢 我的问题 元气满满 那算了 没什么事 还没吃饭 出去吃饭
+推荐一下 什么电影 好好工作 马上到 好多年了 起得早 你在哪呢 可以尝试 要早睡 停电了 别感冒
+我不需要 我会加油 什么味道 很想去 升级了 体验一下 第一次吃 我要睡觉 你看到了 还没毕业 没赶上
+"""
+
+# Some boundary readings cannot be recovered from the component words.
+PHRASE_READINGS = {"必须得": "bi xu dei", "长这么大": "zhang zhe me da"}
+
+
+def spelling(word, readings):
+    """Find a complete segmentation before choosing a pronunciation.
+
+    Prefer fewer lexical units, then the strongest combination at the
+    same segment count. For 想睡觉 this prefers 想 + 睡觉 over 想睡 + 觉.
+    All candidates use the unmodified base, never earlier generated rows.
+    """
+    if word in PHRASE_READINGS:
+        return PHRASE_READINGS[word]
+    paths = [(0, 1, ())]
+    for end in range(1, len(word) + 1):
+        options = []
+        for start in range(end):
+            part = word[start:end]
+            if part in readings and paths[start] is not None:
+                count, score, codes = paths[start]
+                weight, code = readings[part]
+                options.append((count + 1, score * weight, codes + (code,)))
+        paths.append(min(options, key=lambda item: (item[0], -item[1], item[2]), default=None))
+    if paths[-1] is None:
+        raise ValueError(f"No reading for {word}")
+    return " ".join(paths[-1][2])
+
+
+def variants(word, primary, alternatives):
+    # Only interchangeable pronunciations. General expansion would turn
+    # 还没有 into huan mei you and 觉得 into jiao de. Require evidence for
+    # each alternate reading and change at most one syllable.
+    yield primary
+    parts = primary.split()
+    for i, ch in enumerate(word):
+        if ch != "谁":
+            continue
+        weights = alternatives[ch]
+        for code, weight in sorted(weights.items()):
+            if code != parts[i] and 20 * weight >= sum(weights.values()):
+                yield " ".join(parts[:i] + [code] + parts[i+1:])
+
+
+def aliases(code, weight):
+    """Full syllables, initials and mixed forms allowed by IndexBuilder."""
+    parts = code.split()
+    raw = "".join(parts)
+    short = "".join(p[0] for p in parts)
+    yield raw, True
+    if len(parts) == 1:
+        return
+    yield short, True
+    if weight < 30 or len(parts) > 5:
+        return
+    choices = []
+    for p in parts:
+        if len(p) == 1:
+            choices.append((p,))
+        elif len(p) > 2 and p.startswith(("sh", "zh", "ch")):
+            choices.append((p, p[0], p[:2]))
+        else:
+            choices.append((p, p[0]))
+    for choice in product(*choices):
+        key = "".join(choice)
+        if key != raw and key != short:
+            yield key, False
+
+
+def protect(base, extra):
+    # Only inspect keys the extension could actually emit. Preserve the
+    # highest existing weight for every shared key and keep all established
+    # mixed entries (threshold 30) ahead. If mixed forms would collide, a
+    # weight of 29 still admits the full reading and plain initials.
+    keys = {key for weight, code, _ in extra for key, _ in aliases(code, weight)}
+    heads, common = {}, {}
+    for weight, code, _ in base:
+        for key, _ in aliases(code, weight):
+            if key not in keys:
+                continue
+            heads[key] = max(weight, heads.get(key, 0))
+            if weight >= 30:
+                common[key] = min(weight, common.get(key, weight))
+    for weight, code, word in extra:
+        for key, required in aliases(code, weight):
+            if key in heads:
+                ceiling = common.get(key, heads[key]) - 1
+                weight = min(weight, max(1 if required else 29, ceiling))
+        yield weight, code, word
+
+
+def write(rows, dest):
+    rows.sort(key=lambda row: (-row[0], row[1], row[2]))
+    lines = ["# Reviewed conversation phrases from training counts. See THIRD_PARTY_NOTICES.md.\n"]
+    lines.extend(f"{code}\t{word}\t{weight}\n" for weight, code, word in rows)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes("".join(lines).encode("utf-8"))
+    print(f"{dest.name}: {len({word for _, _, word in rows})} phrases, {len(rows)} readings")
+
+
 def main():
     # A selected phrase needs at least 1,000 observations. Its prefix and
     # suffix must occur at least as often, and each boundary at least 100 times.
@@ -88,26 +235,26 @@ def main():
     def frequency(s):
         return counts.get(int.from_bytes(s.encode("utf-16-be"), "big"), 0)
 
-    readings, best = {}, {}
+    readings, best, alternatives = {}, {}, {}
+    base = []
     for line in (ROOT / "Data/pinyin.tsv").read_text(encoding="utf-8").splitlines():
         if line.startswith("#"):
             continue
         code, word, weight = line.split("\t")
-        readings.setdefault(word, code)
-        best.setdefault(code.replace(" ", ""), int(weight))
+        weight = int(weight)
+        base.append((weight, code, word))
+        if weight > readings.get(word, (0, ""))[0]:
+            readings[word] = (weight, code)
+        if len(word) == 1:
+            alternatives.setdefault(word, {})[code] = weight
+        raw = code.replace(" ", "")
+        best[raw] = max(best.get(raw, 0), weight)
 
-    def spell(w):
-        if w == "想睡觉":  # 想睡 + 觉 would incorrectly yield jue.
-            return "xiang shui jiao"
-        if w in readings:
-            return readings[w]
-        for cut in range(len(w) - 1, 0, -1):
-            if w[:cut] in readings:
-                return readings[w[:cut]] + " " + spell(w[cut:])
-        raise ValueError(w)
-
-    rows = []
-    for word in sorted(set(REVIEWED.split())):
+    # Keep the vocabulary used for the existing statistical models frozen.
+    # The extension is merged only when compiling the IME dictionary.
+    primary, extra = [], []
+    reviewed = set(REVIEWED.split())
+    for word in sorted(reviewed.union(SUPPLEMENT.split())):
         if len(word) not in (3, 4) or not all("一" <= ch <= "鿿" for ch in word):
             raise ValueError(word)
         if word in readings:
@@ -123,24 +270,26 @@ def main():
         if (frequency(chr(0x3000) + first) * 10 < frequency(first)
                 or frequency(last + chr(0x3001)) * 10 < frequency(last)):
             continue
-        codes = [spell(word)]
-        if word == "谁说的":
-            codes.append("shei shuo de")
-        for code in codes:
-            # Preserve established full readings, ignoring dictionary tails
-            # below the general lexicon's completion threshold.
-            head = best.get(code.replace(" ", ""), 0)
-            weight = min(22000, n // 4)
-            if head >= 100:
-                weight = min(weight, head // 2)
-            rows.append((weight, code, word))
+        code = spelling(word, readings)
+        for syllables in variants(word, code, alternatives):
+            parts = syllables.split()
+            if len(parts) != len(word) or any(p not in alternatives[c] for c, p in zip(word, parts)):
+                raise ValueError(f"Unknown reading for {word}: {syllables}")
+            head = best.get("".join(parts), 0)
+            if word in reviewed:
+                weight = min(22000, n // 4)
+                if head >= 100:
+                    weight = min(weight, head // 2)
+                primary.append((weight, syllables, word))
+            else:
+                weight = min(360, n // 12)
+                if head:
+                    weight = min(weight, head // 2)
+                if weight:
+                    extra.append((weight, syllables, word))
 
-    rows.sort(key=lambda row: (-row[0], row[1], row[2]))
-    lines = ["# Reviewed conversation phrases from training counts. See THIRD_PARTY_NOTICES.md.\n"]
-    lines.extend(f"{code}\t{word}\t{weight}\n" for weight, code, word in rows)
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_bytes("".join(lines).encode("utf-8"))
-    print(f"{len({word for _, _, word in rows})} phrases, {len(rows)} readings")
+    write(primary, OUTPUT)
+    write(list(protect(base + primary, extra)), SUPPLEMENT_OUTPUT)
 
 
 if __name__ == "__main__":

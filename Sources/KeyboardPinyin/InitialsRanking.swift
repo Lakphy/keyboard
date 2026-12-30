@@ -65,7 +65,8 @@ extension Lexicon {
     /// Rerank a whole row of competing initials. No candidate is synthesized:
     /// its complete spelling and syllable boundaries must exist in the index.
     func rankInitials(_ letters: [UInt8], words: [Word], after context: String, history: UInt64,
-                      model: AssociationModel, requireSupport: Bool = false) -> [String] {
+                      model: AssociationModel, requireSupport: Bool = false,
+                      sentencePrior: (key: UInt64, weight: Double)? = nil) -> [String] {
         let count = letters.count
         let mask = (UInt64(1) << count) - 1
         let length = min(count, 4)
@@ -93,6 +94,9 @@ extension Lexicon {
                 cues[key] = max(cues[key] ?? 0, gain)
             }
             InitialsDomains.boost(&cues, history: history, predicate: predicate)
+            if let sentencePrior {
+                cues[sentencePrior.key, default: 0] += sentencePrior.weight
+            }
             let row = index.ranked(letters, after: context, cues: cues, semantic: semantic,
                                    predicate: predicate, model: model, requireSupport: requireSupport)
             if !row.isEmpty || requireSupport { return row }

@@ -25,6 +25,14 @@ keyboard 的内置拼音词库、汉字数据及二进制索引由下列开放�
 
 基础联想模型使用 LCCC-base 训练集和 Mozilla Common Voice 的三份简体中文文本统计连续一至四个汉字的出现次数。`Tools/Language/corpus.py` 校验四个输入文件的 SHA-256，调用 `count.cpp` 分段计数并过滤低频片段。`Tools/Language/build.py` 将统计分数与拼音词表、手编搭配合并，生成 `Data/Language/contexts.kbl`。`Tools/Language/conversation.py` 只从同一训练统计中筛选高频口语片段，人工核对后用基础词表注音，生成 `Data/Language/conversation.tsv`。`Tools/Language/continuations.py` 从同样四份训练文本提取一至四字前文后的单字及词表内双字词，利用分词和片段边界统计生成 `Data/Language/next.kbw`。使用同一组已核验的训练流，`Tools/Language/links.cpp` 统计由分词边界标识的词和已收录复合词，以及与近邻词的共现。`linkrank.cpp` 过滤并量化生成 `Data/Language/links.kbt`。独立盲测不生成任何随包词条或模型数据。应用包含量化分数和候选索引，不附带原始语料文件、逐句记录、录音或预训练模型。
 
+### 补充口语词表
+
+`Data/Language/spoken.tsv` 也来自前述 LCCC-base 和 Common Voice 训练统计。每个候选片段至少出现 1,000 次，经过左右边界、相邻片段频次过滤及人工筛选，保留 478 个短语、479 个读音。已有的基础拼音词表和口语词表仍作为统计模型的固定输入。补充词表只在编译应用词库时追加。
+
+在[复现步骤](Docs/Association.md#复现)中生成 `build/association/counts.bin` 后，执行 `python3 -B Tools/Language/conversation.py` 可同时生成两份口语词表。脚本先按词去重并跳过基础词表已收录的词，再按分词数量与词频选择完整注音。只有审核过的通用异读才可派生第二个读音，且该读音须占单字总权重的至少 5%。补充词会检查可能共用的全拼、首字母和混拼编码，限制其权重，减少对原有常用词的影响。
+
+分层和注音设计参考 [librime 的词条收集](https://github.com/rime/librime/blob/5365634b5c127be7eff693669de5c6973df2e575/src/rime/dict/entry_collector.cc)、[短语编码](https://github.com/rime/librime/blob/5365634b5c127be7eff693669de5c6973df2e575/src/rime/algo/encoder.cc)与[雾凇拼音的词表分层](https://github.com/iDvel/rime-ice/blob/main/rime_ice.dict.yaml)。本次未引入这些工程的代码或额外词表。执行 `make app` 后运行 `python3 -B Tests/Regression/spoken.py` 可对比同一引擎有无补充词表时的覆盖及排名变化。
+
 ### 跨词关联数据
 
 `Data/Language/topics.kbs` 由 LCCC-base 训练集与中文维基百科贡献者的条目生成。使用 [Wikimedia 中文维基百科 20231101 导出](https://huggingface.co/datasets/wikimedia/wikipedia/tree/b04c8d1ceb2f5cd4588862100d08de323dccfbaa/20231101.zh)第 0 分片前 100,000 篇。各条目的作者和修改历史可通过导出文件中的原条目链接及[中文维基百科](https://zh.wikipedia.org/)的「查看历史」查询。变更包括简化字形、提取连续汉字段、按项目词典分词、汇总共现、折扣、筛选和量化。该独立衍生数据文件按 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) 提供，不受项目原创代码的保留权利声明限制。评测语料仅作本机评估，未加入该表。

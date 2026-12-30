@@ -4,6 +4,7 @@ extension Lexicon {
     /// Offline compiler shared by the command-line tool and fixture tests.
     public static func build(tsv: String, to url: URL) throws {
         var groups: [String: [Word]] = [:]
+        var continuations = ContinuationCompiler()
         var count = 0
         for (index, line) in tsv.split(whereSeparator: \.isNewline).enumerated() {
             if line.hasPrefix("#") { continue }
@@ -22,6 +23,7 @@ extension Lexicon {
                 groups[group, default: []].append(word)
             }
             add(parts, .exact)
+            continuations.collect(text, frequency: frequency)
             let initials = parts.map { $0.prefix(1) }
             if parts.count == 1 {
                 for length in 1..<full.utf8.count {
@@ -118,6 +120,7 @@ extension Lexicon {
             }
         }
         guard count > 0 else { throw Failure.emptyDictionary }
+        continuations.append(to: &groups)
         let extraGroups = groups.reduce(into: 0) { total, group in
             if group.value.count > 80, (2...5).contains(group.key.utf8.count) {
                 total += min(64, group.value.count - 80)
@@ -149,7 +152,9 @@ extension Lexicon {
                 body.append(contentsOf: word.text.utf8)
             }
         }
+        var prefixes = SpellingPrefixes()
         for key in groups.keys.sorted() {
+            prefixes.insert(key)
             let words = groups[key]!.sorted { $0.rank > $1.rank }
             if key.utf8.first == Self.deletionPrefix {
                 // A polyphonic word can have different restoration positions.
@@ -185,6 +190,7 @@ extension Lexicon {
                 }
             }
         }
+        prefixes.append(to: &body)
         var data = Data()
         data.appendLE(magic)
         data.appendLE(UInt32(slots))

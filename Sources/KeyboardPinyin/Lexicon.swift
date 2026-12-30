@@ -26,6 +26,7 @@ public struct Lexicon: Sendable {
     static let magic: UInt32 = 0x3344_424B
     private let file: Data
     private let slots: Int
+    let prefixes: SpellingPrefixes?
     public let count: Int
     public enum Failure: Error { case corruptIndex, invalidRow(Int), emptyDictionary }
 
@@ -39,6 +40,7 @@ public struct Lexicon: Sendable {
               16 + slots * 4 < data.count else { throw Failure.corruptIndex }
         self.slots = slots
         self.count = count
+        prefixes = SpellingPrefixes(file: data, minimumOffset: 16 + slots * 4)
         file = data
     }
 

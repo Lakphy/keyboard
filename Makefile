@@ -17,7 +17,7 @@ $(BUILD)/KeyboardMenu.tiff: Tools/Icons.swift | $(BUILD)
 	xcrun swift -swift-version 6 Tools/Icons.swift "$@"
 
 app: compile $(BUILD)/KeyboardMenu.tiff | $(BUILD)
-	cat Data/pinyin.tsv Data/Language/conversation.tsv > "$(BUILD)/dictionary.tsv"
+	cat Data/pinyin.tsv Data/Language/conversation.tsv Data/Language/spoken.tsv > "$(BUILD)/dictionary.tsv"
 	$(BIN)/keyboard-tool build "$(BUILD)/dictionary.tsv" "$(BUILD)/pinyin.kbd"
 	mkdir -p "$(RES)" "$(APP)/Contents/MacOS"
 	cp "$(BIN)/keyboard" "$(APP)/Contents/MacOS/"

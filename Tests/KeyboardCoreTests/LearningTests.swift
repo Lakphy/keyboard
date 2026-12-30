@@ -38,7 +38,7 @@ struct LearningTests {
         #expect(restored.convert("ni'hao").candidates.first?.text == "你好")
     }
 
-    @Test func pendingEditsPersistOnlyLatestChoiceAndIgnoreRawText() {
+    @Test func equallyFrequentChoicesFavorTheLatestAndIgnoreRawText() {
         defer { try? FileManager.default.removeItem(at: file) }
         let store = LearningStore(url: file)
         store.record(input: "ni", text: "泥")
@@ -47,7 +47,146 @@ struct LearningTests {
         store.flush()
         let restored = LearningStore(url: file)
         #expect(restored.preferred(for: "ni") == "妮")
+        #expect(restored.ranked(for: "ni") == ["妮", "泥"])
         #expect(restored.preferred(for: "hao") == nil)
+    }
+
+    @Test func oneSlipDoesNotReplaceAnEstablishedPreferenceButConsecutiveCorrectionsDo() {
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = LearningStore(url: file)
+        for _ in 0..<20 { store.record(input: "ni", text: "泥") }
+        store.record(input: "ni", text: "拟")
+        #expect(store.ranked(for: "ni") == ["泥", "拟"])
+        store.flush()
+        let restored = LearningStore(url: file)
+        #expect(restored.ranked(for: "ni") == ["泥", "拟"])
+        for _ in 0..<2 { restored.record(input: "ni", text: "拟") }
+        #expect(restored.ranked(for: "ni") == ["拟", "泥"])
+        restored.flush()
+        #expect(LearningStore(url: file).ranked(for: "ni") == ["拟", "泥"])
+    }
+
+    @Test func learnedAlternativesStayNearTheHeadWithoutDisplacingAnExplicitShortcut() throws {
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = LearningStore(url: file)
+        defer { store.flush() }
+        let engine = PinyinEngine(lexicon: try testLexicon(), learning: store)
+        let session = Composition(engine: engine)
+        engine.learningEnabled = true
+        for word in ["尼", "尼", "妮", "泥"] {
+            session.type("ni")
+            #expect(try session.select(word) == .commit(word))
+        }
+        let words = engine.convert("ni").candidates.map(\.text)
+        #expect(words.prefix(4) == ["尼", "你", "泥", "妮"])
+        #expect(Set(words).count == words.count)
+        engine.personal = PersonalDictionary([("ni", "自定义")])
+        #expect(engine.convert("ni").candidates.first == Candidate("自定义", consumed: 2))
+        engine.personal = PersonalDictionary()
+        #expect(engine.convert("ni").candidates.first?.text == "尼")
+        engine.learningEnabled = false
+        #expect(engine.convert("ni").candidates.first?.text == "你")
+        #expect(LearningStore(url: file).ranked(for: "ni") == ["尼", "泥", "妮"])
+        engine.learningEnabled = true
+        #expect(engine.convert("ni").candidates.map(\.text) == words)
+    }
+
+    @Test func rapidToggleFlushesEachConfirmationAndPendingWorkCannotUndoClear() async throws {
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = LearningStore(url: file)
+        for _ in 0..<3 {
+            store.setActive(true)
+            store.record(input: "ni", text: "妮")
+            store.setActive(false)
+            store.record(input: "ni", text: "拟")
+        }
+        store.setActive(true)
+        store.record(input: "ni", text: "泥")
+        #expect(store.ranked(for: "ni") == ["妮", "泥"])
+        store.clear()
+        store.record(input: "hao", text: "好")
+        store.setActive(false)
+        try await Task.sleep(for: .milliseconds(650))
+        let restored = LearningStore(url: file)
+        #expect(restored.ranked(for: "ni").isEmpty)
+        #expect(restored.ranked(for: "hao") == ["好"])
+    }
+
+    @Test func rankingAgesByConfirmedSelectionsOnlyAndKeepsDistinctChoicesBounded() {
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = LearningStore(url: file)
+        defer { store.flush() }
+        for word in ["尼", "你", "妮", "泥", "拟"] { store.record(input: "ni", text: word) }
+        #expect(store.ranked(for: "ni") == ["拟", "泥", "妮", "你"])
+        for _ in 0..<4 { store.record(input: "ni", text: "拟") }
+        for _ in 0..<1_536 {
+            _ = store.preferred(for: "ni")
+            store.record(input: "hao", text: "hao")
+        }
+        store.record(input: "ni", text: "泥")
+        #expect(store.preferred(for: "ni") == "拟")
+        for _ in 0..<1_536 { store.record(input: "hao", text: "好") }
+        store.record(input: "ni", text: "妮")
+        #expect(store.ranked(for: "ni").prefix(2) == ["妮", "拟"])
+    }
+
+    @Test func oldFilesLoadWithoutRewritingAndRemainReadableAfterUpdates() throws {
+        defer { try? FileManager.default.removeItem(at: file) }
+        let legacy = Data(#"{"ni":{"text":"泥","order":5},"ni'hao":{"text":"拟号","order":6}}"#.utf8)
+        try legacy.write(to: file)
+        let store = LearningStore(url: file)
+        #expect(store.preferred(for: "ni") == "泥")
+        #expect(store.preferred(for: "ni'hao") == "拟号")
+        store.flush()
+        #expect(try Data(contentsOf: file) == legacy)
+        store.record(input: "ni", text: "妮")
+        store.flush()
+        struct Legacy: Decodable {
+            var text: String
+            var order: UInt64
+        }
+        let decoded = try JSONDecoder().decode([String: Legacy].self, from: Data(contentsOf: file))
+        #expect(decoded["ni"]?.text == "妮")
+        #expect(decoded["ni"]?.order == 7)
+        #expect(decoded["ni'hao"]?.text == "拟号")
+        let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+        #expect(attrs[.posixPermissions] as? Int == 0o600)
+    }
+
+    @Test func disablingDrainsConfirmedEditsAndStopsReadingOrRecordingUntilReenabled() throws {
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = LearningStore(url: file)
+        store.record(input: "ni", text: "拟")
+        store.setActive(false)
+        let saved = try Data(contentsOf: file)
+        store.record(input: "ni", text: "泥")
+        #expect(store.ranked(for: "ni").isEmpty)
+        store.flush()
+        #expect(try Data(contentsOf: file) == saved)
+        store.setActive(true)
+        #expect(store.ranked(for: "ni") == ["拟"])
+        store.setActive(false)
+        store.clear()
+        store.setActive(true)
+        #expect(store.ranked(for: "ni").isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @Test func invalidHistoryDoesNotCorruptOtherSpellingsOrOverflowTheClock() throws {
+        defer { try? FileManager.default.removeItem(at: file) }
+        let invalid = Data("""
+            {"ni":{"text":"拟","order":18446744073709551615},
+             "shi":{"text":"诗","order":4,"weight":3,"alternatives":[{"text":"诗","weight":2}]},
+             "hao":{"text":"号","order":1}}
+            """.utf8)
+        try invalid.write(to: file)
+        let store = LearningStore(url: file)
+        defer { store.flush() }
+        #expect(store.preferred(for: "ni") == nil)
+        #expect(store.preferred(for: "shi") == nil)
+        #expect(store.preferred(for: "hao") == "号")
+        store.record(input: "ni", text: "泥")
+        #expect(store.preferred(for: "ni") == "泥")
     }
 
     @Test func clearingAfterFlushCannotReplayDelayedWrite() async throws {

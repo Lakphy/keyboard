@@ -19,6 +19,8 @@
 
 Offline Pinyin correction is on by default. Type `diama` and press Space for 代码, or press Return to keep `diama`. You can disable correction in the Input settings.
 
+You can mix full syllables and initials in one composition. For example, `shurufack` suggests 输入法词库. With learning enabled, keyboard stores up to four confirmed choices per spelling in plain text on this Mac and ranks them by frequency and recency. [Engine design and evaluation (Chinese)](Docs/Engine-v6.md)
+
 | Key | Action |
 | --- | --- |
 | Space or 1–9 | Confirm the highlighted candidate or select by position in the current row |

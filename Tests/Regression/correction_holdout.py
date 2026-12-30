@@ -185,7 +185,8 @@ def evaluate(args):
         baseline = query(args.old, args.index, args.model, cases)
         candidate = query(args.new, args.index, args.model, cases)
     else:
-        baseline, candidate = paired([("-", c["code"]) for c in cases], args.new, args.index, args.model)
+        baseline, candidate = paired([("-", c["code"]) for c in cases], args.new, args.index, args.model,
+                                     args.baseline_dir)
     metrics = defaultdict(list)
     individual = []
     for c, old, new in zip(cases, baseline, candidate):
@@ -225,7 +226,9 @@ def evaluate(args):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--prepare', action='store_true')
-    parser.add_argument('--old', type=Path)
+    baseline = parser.add_mutually_exclusive_group()
+    baseline.add_argument('--old', type=Path)
+    baseline.add_argument('--baseline-dir', type=Path, help="旧版程序、词典索引和模型所在目录")
     parser.add_argument('--new', type=Path, default=ROOT / '.build/release/keyboard-tool')
     parser.add_argument('--index', type=Path, default=ROOT / 'build/pinyin.kbd')
     parser.add_argument('--model', type=Path, default=ROOT / 'build/contexts.kbl')
