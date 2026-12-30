@@ -25,7 +25,9 @@ struct ContinuationCompiler {
                 let standalone = weights[head] ?? 0
                 // A long, incomplete stem is stronger evidence than an
                 // independent word that also happens to begin another term.
-                let strong = split >= 4 && frequency >= 15 && UInt64(frequency) * 2 >= standalone
+                let strong = split >= 4
+                    ? frequency >= 15 && UInt64(frequency) * 2 >= standalone
+                    : standalone == 0 && frequency >= 20 && length - split >= 2
                 if frequency < 15 && standalone > frequency { continue }
                 let word = Word(text: tail, frequency: frequency, boundaries: 1,
                                 match: strong ? .exact : .completion)
@@ -51,7 +53,20 @@ extension Lexicon {
             let hits = matches(key, hash: key.reduce(Self.seed, Self.step), boundaries: 0, limit: 2, isFinal: true)
             guard let best = hits.first else { continue }
             let dominant = hits.count == 1 || best.frequency / 2 >= hits[1].frequency
-            let reliable = best.match == .exact && dominant
+            // Three characters also match many unrelated sentence endings.
+            // Only promote a longer word when the entire context is its stem
+            // and an independent statistical suggestion supports the tail.
+            let reliable: Bool
+            if width == 3 {
+                // A competing shorter form can complete the same word
+                // (中文输 → 入 / 入法). Do not count it as a different sense.
+                let compatible = dominant || (best.frequency > hits[1].frequency
+                    && best.text.hasPrefix(hits[1].text))
+                reliable = best.match == .exact && bytes.count == 10 && compatible
+                    && baseline.prefix(3).contains { !$0.isEmpty && best.text.hasPrefix($0) }
+            } else {
+                reliable = best.match == .exact && dominant
+            }
             var row = baseline
             func offer(_ text: String, at slot: Int) {
                 if let i = row.firstIndex(of: text) {
@@ -63,7 +78,7 @@ extension Lexicon {
             }
             // A tie (e.g. two destinations with a shared name) should not
             // decide the first choice by the order of dictionary entries.
-            if !dominant && hits[1].match == .exact {
+            if width >= 4 && !dominant && hits[1].match == .exact {
                 offer(best.text, at: 2)
                 offer(hits[1].text, at: 3)
             } else {

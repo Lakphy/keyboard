@@ -18,6 +18,8 @@ struct InitialsIndexTests {
             shi\t是\t800000
             shang hai\t上海\t400
             shi hou\t时候\t900
+            la\t啦\t82000
+            la\t拉\t70000
             ba\t把\t6000
             bei an\t备案\t100
             wang zhan bei an\t网站备案\t5000
@@ -25,6 +27,16 @@ struct InitialsIndexTests {
         let engine = PinyinEngine(lexicon: try Lexicon(url: file))
         engine.languageModel = try AssociationModel(url: root.appending(path: "contexts.kbl"))
         return engine
+    }
+
+    @Test func strongAssociationCanShareAnExactSyllable() throws {
+        let e = try engine()
+        let typed = e.convert("la", preceding: "谈过", afterDeletion: false)
+        #expect(typed.candidates.first == Candidate("啦", consumed: 2))
+        #expect(typed.candidates.prefix(3).contains(Candidate("恋爱", consumed: 2)))
+        #expect(typed.candidates.filter { $0.text == "恋爱" }.count == 1)
+        #expect(!e.convert("la", preceding: "谈过。", afterDeletion: false)
+            .candidates.contains { $0.text == "恋爱" })
     }
 
     @Test func contextUsesOnlyTheCurrentChineseSpan() throws {

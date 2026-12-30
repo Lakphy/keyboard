@@ -47,13 +47,15 @@ extension Lexicon {
             cues[AssociationModel.history(text)] = gain
         }
         InitialsDomains.boost(&cues, history: history, predicate: 0)
-        guard !cues.isEmpty, let index = model.initials else { return [] }
+        guard let index = model.initials else { return [] }
         let words = index.matches(letters, after: context)
         var choice: String?
         var best = -Double.infinity
         for word in words {
-            guard let cue = cues[word.word] else { continue }
-            let value = cue + Double(word.prior + word.lift)
+            let contextual = word.prior + word.lift
+            let cue = cues[word.word]
+            guard cue != nil || (word.lift >= 3.5 && contextual >= 14) else { continue }
+            let value = (cue ?? 0) + Double(contextual)
             if value > best, let text = InitialsIndex.text(word.word, length: letters.count) {
                 best = value
                 choice = text
@@ -65,7 +67,7 @@ extension Lexicon {
     /// Rerank a whole row of competing initials. No candidate is synthesized:
     /// its complete spelling and syllable boundaries must exist in the index.
     func rankInitials(_ letters: [UInt8], words: [Word], after context: String, history: UInt64,
-                      model: AssociationModel, requireSupport: Bool = false,
+                      model: AssociationModel, minimumScore: Double? = nil,
                       sentencePrior: (key: UInt64, weight: Double)? = nil) -> [String] {
         let count = letters.count
         let mask = (UInt64(1) << count) - 1
@@ -98,8 +100,8 @@ extension Lexicon {
                 cues[sentencePrior.key, default: 0] += sentencePrior.weight
             }
             let row = index.ranked(letters, after: context, cues: cues, semantic: semantic,
-                                   predicate: predicate, model: model, requireSupport: requireSupport)
-            if !row.isEmpty || requireSupport { return row }
+                                   predicate: predicate, model: model, minimumScore: minimumScore)
+            if !row.isEmpty || minimumScore != nil { return row }
         }
         var top = [(text: String, score: Double)]()
         top.reserveCapacity(10)

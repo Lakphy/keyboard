@@ -62,9 +62,34 @@ extension Lexicon {
         let edit: Edit
         let score: Double
         let frequency: UInt32
-        // Position of a neighboring extra key or a transposition, relative
+        // Position of a neighboring extra key, omission or transposition, relative
         // to the beginning of the current span.
         var offset: Int?
+
+        /// A deleted letter can leave a sequence of individually valid
+        /// syllables. Compare their joint likelihood, not just the lift:
+        /// common conversational pairs can have low lift but high priors.
+        func repairsOmission(against reading: Candidate?, complete: Bool, literal: Bool,
+                             history: UInt64, model: AssociationModel?) -> Bool {
+            guard edit == .missing, frequency >= 500 else { return false }
+            // A bare initial i or u can be literal text. Only a missing
+            // first key can account for it, never an edit farther inside.
+            if literal { return offset == 0 && score >= 5 }
+            guard complete else { return true }
+            guard let model, let reading, (6...12).contains(reading.text.utf8.count),
+                  reading.text.utf8.count == text.utf8.count,
+                  reading.text.unicodeScalars.allSatisfy({ (0x4e00...0x9fff).contains($0.value) }) else { return false }
+            let length = text.utf8.count / 3
+            func likelihood(_ word: String) -> Double {
+                let key = AssociationModel.history(word)
+                return model.prior(key, length: length) + model.gain(history: history, next: key, length: length)
+            }
+            let original = likelihood(reading.text)
+            guard original < Double(length) else { return false }
+            // Demand a much wider lead once the literal phrase has
+            // above-background probability in the conversation model.
+            return likelihood(text) - original >= (original < 0 ? 2 : 6)
+        }
 
         func competes(with alias: Word) -> Bool {
             guard edit == .extra, let offset, alias.match == .short,
@@ -99,7 +124,8 @@ extension Lexicon {
         }
     }
 
-    func corrections(_ keys: ArraySlice<UInt8>, history: UInt64, model: AssociationModel?) -> [Correction] {
+    func corrections(_ keys: ArraySlice<UInt8>, history: UInt64, model: AssociationModel?,
+                     omissionsOnly: Bool = false) -> [Correction] {
         let n = keys.count
         guard Self.correctionLength.contains(n) else { return [] }
         var hits: [Correction] = []
@@ -134,8 +160,10 @@ extension Lexicon {
                 let positions = word.boundaries >> 8
                 // A missing final letter is normally a prefix still being typed.
                 guard positions & ((1 << n) - 1) != 0 else { continue }
-                offer(word, .missing, positions == 1 ? -1.3 : 0)
+                offer(word, .missing, positions == 1 ? -1.3 : 0, offset: positions.trailingZeroBitCount)
             }
+            // A short exact word needs at most one deletion-index probe.
+            if omissionsOnly { return }
             // One-syllable words are intentionally absent from the fuzzy
             // index. The inverted nasal ending is unambiguous enough to
             // probe directly, without matching arbitrary single characters.

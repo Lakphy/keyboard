@@ -12,6 +12,23 @@ def main(tool, index, model):
                                 check=True, stdout=subprocess.PIPE).stdout
         return [json.loads(line) for line in output.splitlines()]
 
+    # Check the packaged dictionary and the sentence decoder together.
+    # Combining adjacent initials can recover a single contextual word, but
+    # should not turn common verb phrases into unrelated long nouns.
+    sentences = {
+        "woxqbj": "我想去北京", "woxiangksj": "我想看手机",
+        "woxiangqkdy": "我想去看电影", "wojintianqcs": "我今天去超市",
+        "womenqcs": "我们去超市", "jintiantqhb": "今天天气好棒",
+        "zhuanzhushuzihb": "专注数字货币", "yangshitiyukhd": "央视体育客户端",
+    }
+    ranked = query("associate", [("-", code) for code in sentences])
+    if len(ranked) != len(sentences):
+        raise SystemExit("整句简拼返回的结果数量与输入不符")
+    for (code, expected), words in zip(sentences.items(), ranked):
+        if words[:1] != [expected] or len(words) != len(set(words)):
+            raise SystemExit(f"整句简拼错误 {code}，期望 {expected}，实际 {words}")
+    print(f"{len(sentences)} 组整句简拼校验通过")
+
     # Short contexts require repetition. A recent unopposed four-character
     # history can promote a content word after the very first selection.
     for context, slot in (("周末", 1), ("明天周末", 0)):

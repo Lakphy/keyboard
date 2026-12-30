@@ -484,7 +484,7 @@ public final class PinyinEngine: ContextualConversionEngine {
                (2...4).contains(n), full.first?.match == .short,
                full.first?.boundaries.nonzeroBitCount == n, let model = languageModel, model.initials != nil {
                 var eligible = lexicon.rankInitials(keys, words: full, after: preceding, history: history,
-                                                    model: model, requireSupport: true)
+                                                    model: model, minimumScore: 12)
                 if !eligible.isEmpty, let memory = continuationMemory {
                     // A reading learned through full Pinyin may be outside
                     // this spelling's personal choices, and vice versa.
@@ -522,12 +522,12 @@ public final class PinyinEngine: ContextualConversionEngine {
                           head.text.utf8.first.map({ $0 >= 128 }) == true {
                     if !exact && (retroflex || (n >= 3 && head.match != .exact)) {
                         let list = lexicon.rankInitials(keys, words: full, after: preceding, history: history,
-                                                       model: model, requireSupport: true)
+                                                       model: model, minimumScore: retroflex ? 12 : 4)
                         if retroflex { initials = Array(list.prefix(3)) }
                         else { secondaryInitials = Array(list.prefix(2)) }
                     } else if exact && n == 2 && head.boundaries == 1 {
                         // An exact syllable always wins. At most one additional
-                        // word can appear when supported by an explicit collocation.
+                        // word can appear with a strong contextual or dictionary cue.
                         secondaryInitials = lexicon.secondaryInitials(keys, after: preceding, history: history,
                                                                      model: model)
                     }
@@ -709,16 +709,32 @@ private extension PinyinEngine {
         // Exact words keep their order. For rare readings only, allow a
         // much more frequent alternative after the existing readings.
         if let exact = full.first(where: { $0.match == .exact }) {
-            guard n >= 5, exact.boundaries != 1, exact.frequency < 1_000 else { return }
+            guard exact.boundaries != 1, exact.frequency < 1_000 else { return }
             // The sentence decoder can put several paths before the first
             // dictionary word. Protect its actual slot in the displayed row.
             let protected = result.prefix(5).lastIndex { item in
                 full.contains { $0.match == .exact && $0.text == item.text }
             }.map { $0 + 1 } ?? 1
             guard protected < 5 else { return }
-            let hits = lexicon.corrections(keys[...], history: history, model: languageModel)
-            if let best = hits.first, best.frequency >= max(500, 4 * exact.frequency) {
+            // Only use spare slots when extending the previous correction
+            // policy. Preserve complete readings at both visible cutoffs.
+            func hasRoom() -> Bool {
+                (result.count < 5 || result[4].consumed < n) &&
+                (result.count < 9 || result[8].consumed < n)
+            }
+            let short = n == 4
+            if short && !hasRoom() { return }
+            let hits = lexicon.corrections(keys[...], history: history, model: languageModel, omissionsOnly: short)
+            let floor = max(500, 4 * exact.frequency)
+            if let best = hits.first, best.frequency >= floor {
                 insertCorrection(best.text, at: max(3, protected), into: &result, count: n)
+            }
+            // A missing letter can yield another word. Let a second plausible
+            // repair fill a partial slot, never displace a complete reading.
+            if hasRoom(), let best = hits.first,
+               let other = hits.dropFirst().first, other.edit == .missing, other.frequency >= floor,
+               best.score - other.score < 1.5 {
+                insertCorrection(other.text, at: 4, into: &result, count: n)
             }
             return
         }
@@ -761,9 +777,11 @@ private extension PinyinEngine {
             // literal i followed by valid syllables. Preserve raw input and
             // deletion behavior, but offer an unambiguous repair first.
             let swappedInitial = first.edit == .swap && first.offset == 0 && n >= 5 && first.score >= 8
-            let promote = confident && !protectsReading && (!complete || accidental)
-                && (match != .literalPrefix || swappedInitial)
+            let usual = (!complete || accidental) && (match != .literalPrefix || swappedInitial)
                 && first.score >= (strongEdit ? 6.6 : 7.1)
+            let promote = confident && !protectsReading && (usual || (full.isEmpty &&
+                first.repairsOmission(against: result.first, complete: complete, literal: match == .literalPrefix,
+                                      history: history, model: languageModel)))
             insertCorrection(first.text, at: promote ? 0 : protectsReading || complete ? 2 : 1, into: &result, count: n)
             // When the best repair is already a selectable prefix, keep its
             // consumed length and don't push it off the row with a weaker hit.

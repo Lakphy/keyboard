@@ -16,7 +16,7 @@ constexpr unsigned bits = 20;
 constexpr size_t buckets = size_t(1) << bits;
 constexpr K multiplier = 0x9e3779b97f4a7c15ULL;
 struct Choice { U word, seen, final, token; };
-struct Item { U word; double score; };
+struct Item { U word; double score, token = 0, ending = 0; };
 struct Record { K context; U offset; };
 static_assert(sizeof(Choice) == 16);
 struct List { std::array<Item, 12> data; size_t size = 0; };
@@ -37,6 +37,37 @@ const List* suffix(const Table& table, K key) {
 
 void store(std::vector<unsigned char>& data, U word) {
     for (int i = 0; i < 4; ++i) data.push_back((word >> (8*i)) & 255);
+}
+
+// Compare boundary evidence in the same units for both lengths. The
+// sixfold typing utility is already included in the base pair score.
+double adjusted(const Item& a) {
+    const bool pair = a.word > 65535;
+    const double mass = (pair ? a.score / 6 : a.score) + 1;
+    const double token = a.token / mass, ending = a.ending / mass;
+    return a.score * (pair ? 1 + 1.6 * token + 3 * ending : 1 + 1.4 * token + 3 * ending);
+}
+
+// Limit competition for first place to the original four leaders. A
+// well-supported whole ending should not be displaced by a common particle.
+// Below first place, preserve the mix of single- and two-character options.
+using Position = std::vector<Item>::iterator;
+void refine(Position first, Position end, size_t size) {
+    auto priority = [](const Item& a) { return adjusted(a) * (a.word > 65535 ? 1 : 1.95); };
+    auto best = std::max_element(first, end, [&](const Item& a, const Item& b) {
+        return priority(a) < priority(b);
+    });
+    if (first->word <= 65535 || best->word > 65535 || first->ending * 6 < first->score * 0.05)
+        std::rotate(first, best, best + 1);
+
+    for (size_t i = 1; i < std::min<size_t>(size, 9); ++i) {
+        size_t selected = i;
+        for (size_t j = i + 1; j < size; ++j) {
+            if ((first[i].word > 65535) != (first[j].word > 65535)) continue;
+            if (adjusted(first[j]) > adjusted(first[selected])) selected = j;
+        }
+        if (selected != i) std::swap(first[i], first[selected]);
+    }
 }
 
 bool allowed(U word, const std::unordered_set<U>& banned) {
@@ -82,7 +113,7 @@ int main(int argc,char** argv) {
         if (prior) {
             for (size_t i=0;i<prior->size;i++) {
                 const auto& a = prior->data[i];
-                items.push_back({a.word, a.score*smoothing});
+                items.push_back({a.word, a.score*smoothing, a.token*smoothing, a.ending*smoothing});
             }
         }
         size_t inherited = items.size();
@@ -95,8 +126,11 @@ int main(int argc,char** argv) {
             else if (10.0 * e.final + e.token < e.seen * 0.15) evidence *= 0.65;
             size_t i=0;
             while (i<inherited && items[i].word != e.word) ++i;
-            if (i < inherited) items[i].score += evidence;
-            else items.push_back({e.word,evidence});
+            if (i < inherited) {
+                items[i].score += evidence;
+                items[i].token += e.token;
+                items[i].ending += e.final;
+            } else items.push_back({e.word, evidence, double(e.token), double(e.final)});
         }
         if (items.empty()) continue;
         List list;
@@ -112,9 +146,17 @@ int main(int argc,char** argv) {
             return score(a) < score(b);
         });
         std::rotate(items.begin(),best,best+1);
+        // For very frequent contexts the direct estimate is already stable.
+        // Keep the full shortlist because it also confirms curated phrases
+        // that are below the first few places in the empirical distribution.
+        if (total < 10000) refine(items.begin(), end, list.size);
         bool same = prior && std::min<size_t>(9,prior->size)==std::min<size_t>(9,list.size);
         for (size_t i=0;i<list.size;i++) {
-            list.data[i] = {items[i].word,items[i].score/(smoothing+total)};
+            // Pass raw interpolated counts to the longer suffix. Applying
+            // the displayed rank bonus recursively would count it twice.
+            const double mass = smoothing + total;
+            list.data[i] = {items[i].word, items[i].score / mass,
+                            items[i].token / mass, items[i].ending / mass};
             if (i<9 && same && prior->data[i].word != items[i].word) same = false;
         }
         if (key < (K(1)<<48)) previous.emplace(key,list);
@@ -143,5 +185,6 @@ int main(int argc,char** argv) {
     }
     out.write(reinterpret_cast<const char*>(index.data()),index.size());
     out.write(reinterpret_cast<const char*>(lists.data()),lists.size());
+    out.close();
     std::cerr << records.size() << " contexts, " << size << " bytes\n";
 }

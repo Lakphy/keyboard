@@ -19,6 +19,23 @@ struct ContinuationLexiconTests {
         #expect(lexicon.continuations(after: "", baseline: usual) == usual)
     }
 
+    @Test func shortStemNeedsIndependentEvidenceAndNoStandaloneReading() throws {
+        let lexicon = try testLexicon("""
+            zhong wen shu ru fa\t中文输入法\t2600
+            zhong wen shu ru\t中文输入\t1600
+            shu ru fa\t输入法\t5000
+            shu ru fa qie huan\t输入法切换\t900
+            yi dao fei zhi lou\t移到废纸篓\t1050
+            yi dao fei wu zhan\t移到废物站\t990
+            """)
+        let row = ["了", "入", "是", "还有", "切换"]
+        #expect(lexicon.continuations(after: "中文输", baseline: row).first == "入法")
+        #expect(lexicon.continuations(after: "中文输", baseline: ["了", "是"]).first == "了")
+        #expect(lexicon.continuations(after: "说中文输", baseline: row).first == "了")
+        #expect(lexicon.continuations(after: "输入法", baseline: ["设置", "切换"]).first == "设置")
+        #expect(lexicon.continuations(after: "移到废", baseline: ["了", "纸篓"]).first == "了")
+    }
+
     @Test func protectStandaloneWordsAmbiguityAndRareStems() throws {
         let lexicon = try testLexicon("""
             shang hai hong qiao ji chang\t上海虹桥机场\t530

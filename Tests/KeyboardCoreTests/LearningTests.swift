@@ -79,6 +79,54 @@ struct LearningTests {
         #expect(store.preferred(for: "ni") == "你")
     }
 
+    @Test func immediateReversalSurvivesRestartWithoutLockingThePreference() throws {
+        defer { try? FileManager.default.removeItem(at: file) }
+        // Version 7 saved one change of mind without any transition field.
+        let history = Data("""
+            {"ni":{"text":"你","order":9,"weight":2.99,
+                   "alternatives":[{"text":"拟","weight":1}],"lastAlternative":0}}
+            """.utf8)
+        try history.write(to: file)
+        let old = LearningStore(url: file)
+        old.record(input: "ni", text: "拟")
+        #expect(old.ranked(for: "ni") == ["拟", "你"])
+        old.flush()
+
+        let reopened = LearningStore(url: file)
+        reopened.record(input: "hao", text: "好")
+        reopened.record(input: "ni", text: "你")
+        #expect(reopened.preferred(for: "ni") == "你")
+        reopened.flush()
+
+        let restored = LearningStore(url: file)
+        for _ in 0..<20 { restored.record(input: "ni", text: "你") }
+        for _ in 0..<2 { restored.record(input: "ni", text: "拟") }
+        #expect(restored.ranked(for: "ni") == ["你", "拟"])
+        restored.record(input: "ni", text: "拟")
+        #expect(restored.ranked(for: "ni") == ["拟", "你"])
+        for _ in 0..<20 { restored.record(input: "ni", text: "拟") }
+        for _ in 0..<2 { restored.record(input: "ni", text: "你") }
+        #expect(restored.preferred(for: "ni") == "你")
+        restored.clear()
+    }
+
+    @Test func reversalRequiresTheDisplacedWordAndExpiresWithItsEvidence() {
+        let store = LearningStore(url: file)
+        defer { store.clear() }
+        for next in ["拟", "妮", "你"] {
+            store.clear()
+            for _ in 0..<20 { store.record(input: "ni", text: "你") }
+            for _ in 0..<2 { store.record(input: "ni", text: "拟") }
+            store.record(input: "ni", text: next)
+            if next == "你" {
+                for _ in 0..<1_536 { store.record(input: "hao", text: "好") }
+            }
+            for _ in 0..<20 { store.record(input: "ni", text: next) }
+            for _ in 0..<2 { store.record(input: "ni", text: "泥") }
+            #expect(store.preferred(for: "ni") == "泥")
+        }
+    }
+
     @Test func preferenceReplayScoresBeforeRecordingEachChoice() {
         let store = LearningStore(url: file)
         defer { store.clear() }
@@ -94,14 +142,17 @@ struct LearningTests {
         }
         // One cold start and 100 isolated exceptions.
         #expect(replay { $0 % 10 == 5 } == 899)
+        // The first pair looks like a real switch until the user reverts it.
+        #expect(replay { (5...6).contains($0 % 20) } == 898)
         // One cold start and at most two misses on each of 19 switches.
         #expect(replay { ($0 / 50).isMultiple(of: 2) } >= 961)
     }
 
-    @Test func missingOrInvalidRecentRankDoesNotPromoteAnOlderAlternative() throws {
+    @Test func missingOrInvalidMetadataDoesNotPromoteAnOlderAlternative() throws {
         let data = Data("""
             {"ni":{"text":"你","order":5,"weight":4,"alternatives":[{"text":"拟","weight":1}]},
-             "hao":{"text":"好","order":6,"weight":4,"alternatives":[{"text":"号","weight":1}],"lastAlternative":99}}
+             "hao":{"text":"好","order":6,"weight":4,"alternatives":[{"text":"号","weight":1}],
+                    "lastAlternative":99,"transition":99}}
             """.utf8)
         try data.write(to: file)
         let store = LearningStore(url: file)

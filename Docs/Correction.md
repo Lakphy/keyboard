@@ -10,6 +10,8 @@
 
 [候选排序](../Sources/KeyboardPinyin/PinyinEngine.swift)结合编辑类型、词频、与第二名的分差、原拼法能否组成词句、上文带来的概率变化。整词匹配不到时，尝试保留已有的完整前缀或后缀，修正另一侧的一处误按。例如 `woxiangxiediama` 可以得到「我想写代码」。显式分隔音节、用户短语、已有学习首选和退格编辑优先。纠正后的整词使用原输入长度上屏，预编辑区保留原拼写。
 
+漏键有时会恰好拼成另一串合法音节。此时仅在原读法的联合概率较低、两条路径字数相同且纠正后的词有足够优势时，才允许纠正候选排在首位。如果按键在词典里本来就有完整读法，额外的漏键提示只使用受保护位置之后的空位。详见[漏键对照和其他回归](Engine-v8.md#漏键与正确拼写)。
+
 算法参考了 [librime 的对称删除和换序检查](https://github.com/rime/librime/blob/master/src/rime/dict/corrector.cc)、[libime 的 QWERTY 邻键配置](https://github.com/fcitx/libime/blob/master/src/libime/pinyin/pinyincorrectionprofile.cpp) 和 [雾凇拼音对误拼与简拼冲突的分析](https://github.com/iDvel/rime-ice/blob/main/rime_ice.schema.yaml)。索引、排序与会话处理均由本项目实现。
 
 ## 一次选词能否完整上屏

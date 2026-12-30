@@ -98,6 +98,80 @@ struct CorrectionTests {
         #expect(session.handle(.enter) == .commit(code))
     }
 
+    @Test func omittedInitialRepairsLiteralRunButRespectsEditing() throws {
+        let engine = PinyinEngine(lexicon: try testLexicon("""
+            jian pan\t键盘\t4629
+            an\t按\t3000
+            pan\t盘\t3000
+            """))
+        let input = "ianpan"
+        let result = engine.convert(input)
+        #expect(result.candidates.first == Candidate("键盘", consumed: input.count))
+        #expect(result.match == .literalPrefix)
+        #expect(result.markedText.filter { $0 != " " } == input)
+        #expect(engine.convert(input, preceding: "", afterDeletion: true).candidates.first?.text != "键盘")
+        #expect(engine.convert("i'anpan").candidates.first?.text != "键盘")
+        let session = Composition(engine: engine)
+        session.type(input)
+        #expect(session.handle(.enter) == .commit(input))
+        session.type(input)
+        #expect(session.handle(.space) == .commit("键盘"))
+    }
+
+    @Test func omittedKeyOnlyOverridesImplausibleSyllableSequences() throws {
+        let engine = PinyinEngine(lexicon: try testLexicon("""
+            ni\t你\t30000
+            qu\t去\t30000
+            niu qu\t扭曲\t1086
+            huang\t黄\t40000
+            fang\t方\t60000
+            shuang fang\t双方\t9692
+            """))
+        #expect(engine.convert("huangfang").candidates.first?.text == "黄方")
+        let root = URL(filePath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        engine.languageModel = try AssociationModel(url: root.appending(path: "Data/Language/contexts.kbl"))
+        let repaired = engine.convert("huangfang")
+        #expect(repaired.candidates.prefix(2).map(\.text) == ["双方", "黄方"])
+        #expect(engine.convert("niqu").candidates.first?.text == "你去")
+        engine.correctionEnabled = false
+        #expect(engine.convert("huangfang").candidates.first?.text == "黄方")
+    }
+
+    @Test func shortExactReadingsKeepTheirSlotsAheadOfMissingKeyAlternatives() throws {
+        let engine = PinyinEngine(lexicon: try testLexicon("""
+            tu hu\t屠户\t16
+            tu hu\t土壶\t10
+            tu chu\t突出\t6200
+            tu shu\t图书\t2400
+            """))
+        let result = engine.convert("tuhu")
+        #expect(result.candidates.prefix(4).map(\.text) == ["屠户", "土壶", "突出", "图书"])
+        #expect(result.candidates.prefix(4).allSatisfy { $0.consumed == 4 })
+        engine.personal = PersonalDictionary([("tuhu", "自定义")])
+        #expect(engine.convert("tuhu").candidates.first?.text == "自定义")
+    }
+
+    @Test func omittedKeyCannotPushAFullReadingOutOfTheVisibleNine() throws {
+        let engine = PinyinEngine(lexicon: try testLexicon("""
+            ti ci\t题词\t180
+            ti ci\t梯次\t13
+            ti ci\t题辞\t5
+            ti ci\t体词\t2
+            ti ci\t提词\t1
+            ti cai\t题材\t2735
+            ti\t提\t400
+            ti\t题\t300
+            ti\t体\t200
+            ti\t梯\t100
+            """))
+        engine.correctionEnabled = false
+        let before = Array(engine.convert("tici").candidates.prefix(9))
+        #expect(before.last == Candidate("提词", consumed: 4))
+        engine.correctionEnabled = true
+        #expect(Array(engine.convert("tici").candidates.prefix(9)) == before)
+    }
+
     @Test func nasalInversionOnlyMatchesARealSingleSyllable() throws {
         let engine = try makeEngine()
         #expect(engine.convert("zhogn").candidates.first == Candidate("中", consumed: 5))

@@ -25,6 +25,12 @@ public final class LearningStore: Sendable {
         // If the latest confirmation lost to an established preference,
         // remember its position without storing another copy of the text.
         let lastAlternative: Int?
+        // A promoted word owes its lead to the two-confirmation shortcut.
+        // The displaced leader is then the first alternative. Only an
+        // immediate return to that word counts as a reversal.
+        private enum Transition: Int { case promoted = 1, restored = 2 }
+        // Ignore unknown transition codes without losing the other spellings.
+        private let transition: Int?
 
         private func decay(at now: UInt64) -> Double {
             exp2(-Double(now - order) / 512)
@@ -47,26 +53,38 @@ public final class LearningStore: Sendable {
         init(confirming word: String, at now: UInt64, previous: Entry?) {
             var strength = 1.0
             var choices = [Choice]()
+            var change: Transition?
             if let previous {
                 let factor = previous.decay(at: now)
-                func update(_ text: String, _ weight: Double) {
+                let weight = previous.weight ?? 1
+                let prior = weight * factor >= 1 ? previous.transition.flatMap(Transition.init(rawValue:)) : nil
+                let restored = prior == .restored
+                func update(_ text: String, _ weight: Double, retention: Double = 0.75) {
                     let retained = weight * factor
                     if text == word {
                         strength += retained
-                    } else if retained * 0.75 >= minimumWeight, choices.count < choicesPerCode - 1 {
+                    } else if retained * retention >= minimumWeight, choices.count < choicesPerCode - 1 {
                         // Competition on this spelling is stronger evidence
                         // of a changed habit than typing unrelated words.
-                        choices.append(Choice(text: text, weight: retained * 0.75))
+                        choices.append(Choice(text: text, weight: retained * retention))
                     }
                 }
-                update(previous.text, previous.weight ?? 1)
+                update(previous.text, weight, retention: restored ? 0.85 : 0.75)
                 for choice in previous.alternatives ?? [] { update(choice.text, choice.weight) }
-                // Two successive choices for this spelling outweigh a prior
-                // habit. Close only the remaining gap, so a one-off exception
-                // leaves the frequency and decay calculation unchanged.
-                if let rank = previous.lastAlternative, let row = previous.alternatives,
-                   row.indices.contains(rank), row[rank].text == word, let incumbent = choices.first {
-                    strength = max(strength, incumbent.weight)
+                // After a reversal rely on ordinary evidence. Even the
+                // strongest restored preference loses to three confirmations
+                // (4 * 0.85³ < 3). No extra work on the query path.
+                if restored {
+                    if strength < (choices.first?.weight ?? 0) || word == previous.text {
+                        change = .restored
+                    }
+                } else if prior == .promoted, previous.alternatives?.first?.text == word {
+                    change = .restored
+                } else if let rank = previous.lastAlternative, let row = previous.alternatives,
+                          row.indices.contains(rank), row[rank].text == word,
+                          let incumbent = choices.first, strength < incumbent.weight {
+                    strength = incumbent.weight
+                    change = .promoted
                 }
             }
             let selected = Choice(text: word, weight: min(maximumWeight, strength))
@@ -74,6 +92,7 @@ public final class LearningStore: Sendable {
             choices.insert(selected, at: position)
             lastAlternative = position == 0 ? nil : position - 1
             text = choices[0].text
+            transition = change?.rawValue
             order = now
             weight = choices[0].weight
             alternatives = choices.count == 1 ? nil : Array(choices.dropFirst())

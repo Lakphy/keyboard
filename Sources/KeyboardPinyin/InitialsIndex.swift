@@ -161,7 +161,7 @@ private extension UnsafeRawBufferPointer {
 extension InitialsIndex {
     func ranked(_ letters: [UInt8], after context: String, cues: [UInt64: Double],
                 semantic: [UInt64: Double], predicate: UInt64, model: AssociationModel,
-                requireSupport: Bool) -> [String] {
+                minimumScore: Double?) -> [String] {
         let group = matches(letters, after: context)
         let length = letters.count
         let history = AssociationModel.history(context)
@@ -175,24 +175,24 @@ extension InitialsIndex {
             // Sampled softmax estimates conditional lift, so restore the word
             // prior once. Interpolate with dictionary frequency for rare terms.
             let prior = term.prior == 0 ? 0.76 * term.frequency - 1.5
-                : 0.2 * term.frequency + 0.8 * term.prior
-            var score = Double(prior + 0.9 * term.lift) + evidence
-            // Branch and bound. The residual is clamped to at most 2.4.
+                : 0.4 * term.frequency + 0.65 * term.prior
+            var score = Double(prior + 0.85 * term.lift) + evidence
+            // Branch and bound. The residual is clamped to at most 1.8.
             // Skip random character-model reads once a word cannot place.
-            if top.count == 9 && score + 2.4 < top[8].score { continue }
+            if top.count == 9 && score + 1.8 < top[8].score { continue }
             let intrinsic = model.gain(history: 0, next: key, length: length)
             var cross = model.gain(history: history, next: key, length: length) - intrinsic
             if predicate != 0 {
                 let verb = model.gain(history: predicate, next: key, length: length) - intrinsic
                 cross = max(cross, min(7, verb - 0.5))
             }
-            score += 0.30 * max(-2, min(8, cross))
+            score += 0.225 * max(-2, min(8, cross))
             guard top.count < 9 || score > top[8].score else { continue }
             let place = top.firstIndex { $0.score < score } ?? top.count
             top.insert((key, score), at: place)
             if top.count > 9 { top.removeLast() }
         }
-        if requireSupport && (top.first?.score ?? 0) < 12 { return [] }
+        if let minimumScore, (top.first?.score ?? 0) < minimumScore { return [] }
         return top.compactMap { Self.text($0.key, length: length) }
     }
 }

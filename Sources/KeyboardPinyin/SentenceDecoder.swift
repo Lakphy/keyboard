@@ -193,7 +193,13 @@ struct SentenceDecoder {
                         let score = step.cost + cost - transition + mixed
                         if beam[edge.end].count == width, let last = beam[edge.end].last, last.cost <= score { continue }
                         let text = step.text + word.text
-                        if let same = beam[edge.end].firstIndex(where: { $0.text == text }) {
+                        // Compare the final unified Hanzi before normalizing the whole
+                        // string. Zero means unsupported or non-Hanzi, so compare as usual.
+                        let tail = nextHistory & 0xffff
+                        if let same = beam[edge.end].firstIndex(where: {
+                            let other = $0.history & 0xffff
+                            return (tail == other || tail == 0 || other == 0) && $0.text == text
+                        }) {
                             if beam[edge.end][same].cost <= score { continue }
                             beam[edge.end].remove(at: same)
                         }
@@ -221,20 +227,45 @@ struct SentenceDecoder {
         let winner = paths[0]
         let n = keys.count
         var split = n
-        while split > winner.lastStart && winner.mask & (1 << (split - 1)) != 0
+        // An initials word can span several steps in the winning path.
+        // Look one key past the four-letter limit to detect a longer run.
+        while split > 0 && n - split <= 4 && winner.mask & (1 << (split - 1)) != 0
                 && !"aeiouv".utf8.contains(keys[split - 1]) {
             split -= 1
+        }
+        // A short prefix cannot distinguish "wo xq bj" from a rare
+        // four-character term. Keep the last word in that case. Across
+        // word boundaries, a longer abbreviation needs positive support.
+        if split < winner.lastStart {
+            let depth = winner.mask.nonzeroBitCount - (n - split)
+            // With less than the model's full four-character history,
+            // require a wider lead before replacing an existing phrase.
+            let floor: Double? = n - split < 3 ? nil : (depth < 4 ? 10 : 9)
+            if n - split <= 4 && depth >= 2,
+               let row = expand(paths, keys: keys, preceding: preceding, split: split,
+                                stem: false, minimumScore: floor) {
+                return row
+            }
+            split = winner.lastStart
         }
         let onset = keys[n-1] == 104 && [99, 115, 122].contains(keys[n-2])
         let stem = onset && split == n && winner.mask & (1 << (n - 2)) != 0
         if stem && winner.lastStart == n - 2 { split -= 2 }
+        return expand(paths, keys: keys, preceding: preceding, split: split,
+                      stem: stem, minimumScore: stem ? 12 : nil) ?? paths
+    }
+
+    private func expand(_ paths: [Hypothesis], keys: [UInt8], preceding: String, split: Int,
+                        stem: Bool, minimumScore: Double?) -> [Hypothesis]? {
+        let winner = paths[0]
+        let n = keys.count
         guard split >= 2, (2...4).contains(n - split),
-              winner.text.unicodeScalars.count == winner.mask.nonzeroBitCount else { return paths }
+              winner.text.unicodeScalars.count == winner.mask.nonzeroBitCount else { return nil }
         let length = stem ? 1 : n - split
         let prefix = String(winner.text.unicodeScalars.dropLast(length))
         let context = preceding + prefix
         let history = AssociationModel.history(context)
-        guard history != 0 else { return paths }
+        guard history != 0 else { return nil }
         let letters = Array(keys[split...])
         let current = String(winner.text.unicodeScalars.suffix(length))
         let key = AssociationModel.history(current)
@@ -242,10 +273,10 @@ struct SentenceDecoder {
         let prior = min(3.5, 0.9 + 0.38 * max(0, margin))
         let repeated = prefix.hasSuffix(current)
         var ranked = lexicon.rankInitials(letters, words: [], after: context, history: history,
-                                          model: model, requireSupport: stem,
+                                          model: model, minimumScore: minimumScore,
                                           sentencePrior: stem || repeated ? nil : (key, prior))
             .filter { !prefix.hasSuffix($0) }
-        guard !ranked.isEmpty else { return paths }
+        guard !ranked.isEmpty else { return nil }
         memory?.prioritize(&ranked, after: context)
         var expanded: [Hypothesis] = []
         let mask = winner.mask | (1 << (n - 1))
