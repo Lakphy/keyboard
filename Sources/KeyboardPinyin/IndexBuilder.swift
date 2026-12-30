@@ -29,6 +29,31 @@ extension Lexicon {
                 }
             } else {
                 add(initials, .short)
+                if frequency >= Self.correctionFloor, (2...6).contains(parts.count),
+                   text.utf8.count == parts.count * 3,
+                   text.unicodeScalars.allSatisfy({ (0x4e00...0x9fff).contains($0.value) }) {
+                    Self.indexDeletions(full, text: text, frequency: frequency, groups: &groups)
+                }
+                if (2...4).contains(parts.count), text.utf8.count == parts.count * 3,
+                   text.unicodeScalars.allSatisfy({ (0x4e00..<0xa000).contains($0.value) }) {
+                    let reading = Word(text: String(initials[0]), frequency: frequency, boundaries: 1, match: .exact)
+                    groups[Self.readingPrefix + text, default: []].append(reading)
+                }
+                // A longer dictionary entry can disambiguate its suffix
+                // after a commit. This is evidence, not a new conversion:
+                // the suffix must independently match the same initials.
+                if (3...9).contains(parts.count), frequency >= 3,
+                   text.unicodeScalars.count == parts.count,
+                   text.unicodeScalars.allSatisfy({ (0x4e00..<0xa000).contains($0.value) }) {
+                    for cut in max(1, parts.count - 5)...min(4, parts.count - 2) {
+                        if cut == 1 && frequency < 50 { continue }
+                        let tail = Array(initials.dropFirst(cut))
+                        let key = Self.compoundPrefix + text.prefix(cut) + tail.joined()
+                        let word = Word(text: String(text.dropFirst(cut)), frequency: frequency,
+                                        boundaries: Word.mask(tail), match: .short)
+                        groups[key, default: []].append(word)
+                    }
+                }
                 // Offer the most frequent next syllable only after two complete ones.
                 if parts.count >= 3 && frequency >= 100 {
                     add(Array(parts.dropLast()), .completion)
@@ -93,12 +118,17 @@ extension Lexicon {
             }
         }
         guard count > 0 else { throw Failure.emptyDictionary }
+        let extraGroups = groups.reduce(into: 0) { total, group in
+            if group.value.count > 80, (2...5).contains(group.key.utf8.count) {
+                total += min(64, group.value.count - 80)
+            }
+        }
         var slots = 1
-        while slots < 2 * groups.count { slots *= 2 }
+        while slots < 2 * (groups.count + extraGroups) { slots *= 2 }
         var offsets = [UInt32](repeating: 0, count: slots)
         var body = Data()
         body.reserveCapacity(count * 70)
-        for key in groups.keys.sorted() {
+        func write(_ key: String, _ list: [Word]) throws {
             let hash = key.utf8.reduce(seed, step)
             var slot = Int(truncatingIfNeeded: hash) & (slots - 1)
             var probes = 0
@@ -108,15 +138,6 @@ extension Lexicon {
                 slot = (slot + 1) & (slots - 1)
             }
             offsets[slot] = UInt32(16 + slots * 4 + body.count).littleEndian
-            let words = groups[key]!.sorted { $0.rank > $1.rank }
-            var seen = Set<String>()
-            var sizes = [0, 0, 0, 0]
-            let list = words.filter { item in
-                let type = Int(item.match.rawValue)
-                guard sizes[type] < [512, 80, 80, 5][type], seen.insert(item.text).inserted else { return false }
-                sizes[type] += 1
-                return true
-            }
             body.append(UInt8(key.utf8.count))
             body.append(contentsOf: key.utf8)
             body.appendLE(UInt16(list.count))
@@ -126,6 +147,42 @@ extension Lexicon {
                 body.appendLE(word.boundaries)
                 body.append(UInt8(word.text.utf8.count))
                 body.append(contentsOf: word.text.utf8)
+            }
+        }
+        for key in groups.keys.sorted() {
+            let words = groups[key]!.sorted { $0.rank > $1.rank }
+            if key.utf8.first == Self.deletionPrefix {
+                // A polyphonic word can have different restoration positions.
+                try write(key, Array(words.prefix(16)))
+                continue
+            }
+            var seen = Set<String>()
+            var sizes = [0, 0, 0, 0]
+            var overflow = [Word]()
+            let letters = key.utf8.count
+            let list = words.filter { item in
+                let type = Int(item.match.rawValue)
+                // Keep contextual recall separate. Normal typing should see
+                // exactly the same short, partial and full matches as before.
+                if item.match == .short, sizes[type] == 80,
+                   (2...5).contains(letters), item.boundaries.nonzeroBitCount == letters,
+                   item.text.utf8.count == 3 * letters, overflow.count < 1_024 {
+                    overflow.append(item)
+                    return false
+                }
+                guard sizes[type] < [512, 80, 80, 5][type], seen.insert(item.text).inserted else { return false }
+                sizes[type] += 1
+                return true
+            }
+            try write(key, list)
+            if !overflow.isEmpty {
+                let partitions = Dictionary(grouping: overflow.filter { seen.insert($0.text).inserted }) {
+                    Self.initialsPartition($0.text)
+                }
+                for id in partitions.keys.sorted() {
+                    let suffix = String(Unicode.Scalar(UInt8(33 + id)))
+                    try write(Self.initialsPrefix + key + suffix, partitions[id]!)
+                }
             }
         }
         var data = Data()

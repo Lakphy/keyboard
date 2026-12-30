@@ -15,9 +15,10 @@ import KeyboardPinyin
         let url = bundle.url(forResource: "pinyin", withExtension: "kbd")
             ?? URL(filePath: "build/pinyin.kbd", relativeTo: URL.currentDirectory())
         do {
-            Runtime.shared = try Runtime(lexicon: Lexicon(url: url), testMode: arguments.contains("--check"))
+            Runtime.shared = try Runtime(lexicon: Lexicon(url: url), testMode: arguments.contains("--check"),
+                                         diagnosticsAllowed: !isTrial)
         } catch {
-            NSLog("keyboard无法加载内置词库。请重新运行 make app。")
+            Runtime.log.fault("Failed to open built-in lexicon")
             NSApp.terminate(nil)
             return
         }
@@ -43,6 +44,7 @@ import KeyboardPinyin
         }
         server = IMKServer(name: connection, bundleIdentifier: identifier)
         precondition(server != nil, "输入法服务启动失败")
+        Runtime.log.info("Input method server started")
     }
 
     private func verifyBundle() async {
@@ -53,6 +55,13 @@ import KeyboardPinyin
             }
         }
         let name = bundle.object(forInfoDictionaryKey: "InputMethodServerControllerClass") as? String ?? ""
+        check(Runtime.shared.engine.predictions(after: "今天", limit: 1) == ["天气"])
+        check(Runtime.shared.engine.predictions(after: "周末", limit: 1) == ["愉快"])
+        check(Runtime.shared.engine.predictions(after: "你最近", limit: 9).contains("怎么样"))
+        for (history, target) in [("想去", "北京"), ("桌面", "背景"), ("修改", "编辑")] {
+            check(Runtime.shared.engine.convert("bj", preceding: history, afterDeletion: false)
+                .candidates.first?.text == target)
+        }
         check(name == NSStringFromClass(KeyboardInputController.self))
         check(NSClassFromString(name) != nil)
         startServer()
@@ -153,7 +162,10 @@ import KeyboardPinyin
 
     @objc private func settings() { Runtime.shared.showSettings() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { isTrial && !arguments.contains("--check") }
-    func applicationWillTerminate(_ notification: Notification) { Runtime.shared?.learning.flush() }
+    func applicationWillTerminate(_ notification: Notification) {
+        Runtime.shared?.flushLearning()
+        Runtime.shared?.diagnostics.flush()
+    }
 }
 
 let application = NSApplication.shared

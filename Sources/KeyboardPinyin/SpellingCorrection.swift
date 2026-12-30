@@ -1,0 +1,150 @@
+import Foundation
+import KeyboardCore
+
+/// A radius-one symmetric deletion index. A dropped letter matches the
+/// input directly. For substitutions and transpositions the input also
+/// drops one letter, then we verify the positions and keyboard geometry.
+/// Extra letters use the existing exact dictionary. Never run a second
+/// sentence decoder or enumerate an alphabet's worth of insertions.
+extension Lexicon {
+    static let deletionPrefix: UInt8 = 4
+    static let correctionLength = 4...19
+    static let correctionFloor: UInt32 = 80
+
+    static func indexDeletions(_ spelling: String, text: String, frequency: UInt32,
+                               groups: inout [String: [Word]]) {
+        let bytes = Array(spelling.utf8)
+        guard correctionLength.contains(bytes.count) else { return }
+        var i = 0
+        while i < bytes.count {
+            let letter = bytes[i]
+            var positions: UInt64 = 0
+            // Repeated letters share a deletion key. Keep all valid positions.
+            var key = bytes
+            key.remove(at: i)
+            key.insert(deletionPrefix, at: 0)
+            repeat {
+                positions |= 1 << i
+                i += 1
+            } while i < bytes.count && bytes[i] == letter
+            // This private namespace stores the missing key byte and its
+            // possible positions in place of the regular syllable mask.
+            let record = Word(text: text, frequency: frequency, boundaries: positions << 8 | UInt64(letter),
+                              match: .exact)
+            groups[String(decoding: key, as: UTF8.self), default: []].append(record)
+        }
+    }
+
+    private static let neighbors: [UInt32] = {
+        var keys: [(Int, Int, Int)] = []
+        for (row, shift) in [("qwertyuiop", 0), ("asdfghjkl", 1), ("zxcvbnm", 3)] {
+            for (column, byte) in row.utf8.enumerated() {
+                keys.append((Int(byte) - 97, column * 4 + shift, shift == 0 ? 0 : shift == 1 ? 4 : 8))
+            }
+        }
+        var adjacent = Array(repeating: UInt32(0), count: 26)
+        for (a, x, y) in keys {
+            for (b, u, v) in keys where a != b && (x-u)*(x-u) + (y-v)*(y-v) <= 25 {
+                adjacent[a] |= 1 << b
+            }
+        }
+        return adjacent
+    }()
+
+    private static func adjacent(_ a: UInt8, _ b: UInt8) -> Bool {
+        guard (97...122).contains(a), (97...122).contains(b) else { return false }
+        return neighbors[Int(a) - 97] & (1 << (b - 97)) != 0
+    }
+
+    struct Correction {
+        enum Edit { case swap, repeated, extra, neighbor, missing }
+        let text: String
+        let edit: Edit
+        let score: Double
+        let frequency: UInt32
+    }
+
+    func corrections(_ keys: ArraySlice<UInt8>, history: UInt64, model: AssociationModel?) -> [Correction] {
+        let n = keys.count
+        guard Self.correctionLength.contains(n) else { return [] }
+        var hits: [Correction] = []
+        func offer(_ word: Word, _ edit: Correction.Edit, _ weight: Double) {
+            let bytes = word.text.utf8.count
+            guard word.frequency >= Self.correctionFloor, bytes >= 6, bytes <= 18,
+                  word.text.unicodeScalars.allSatisfy({ (0x4e00...0x9fff).contains($0.value) }) else { return }
+            var score = log(Double(word.frequency)) + weight
+            if let model, history != 0 {
+                let length = min(bytes / 3, 4)
+                let code = AssociationModel.history(bytes <= 12 ? word.text : String(word.text.prefix(4)))
+                let gain = model.gain(history: history, next: code, length: length)
+                    - model.gain(history: 0, next: code, length: length)
+                score += max(-1.5, min(3, gain * 0.75))
+            }
+            let hit = Correction(text: word.text, edit: edit, score: score, frequency: word.frequency)
+            if let index = hits.firstIndex(where: { $0.text == word.text }) {
+                if hits[index].score < score { hits[index] = hit }
+            } else { hits.append(hit) }
+        }
+
+        withLookup { lookup in
+            var buffer = [Self.deletionPrefix] + keys
+            var options = [Word]()
+            func probe(_ key: ArraySlice<UInt8>, limit: Int) {
+                options.removeAll(keepingCapacity: true)
+                _ = lookup(key, key.reduce(Self.seed, Self.step), 0, limit, true, false, &options)
+            }
+            probe(buffer[...], limit: 16)
+            for word in options {
+                let positions = word.boundaries >> 8
+                // A missing final letter is normally a prefix still being typed.
+                guard positions & ((1 << n) - 1) != 0 else { continue }
+                offer(word, .missing, positions == 1 ? -1.3 : 0)
+            }
+            // One-syllable words are intentionally absent from the fuzzy
+            // index. The inverted nasal ending is unambiguous enough to
+            // probe directly, without matching arbitrary single characters.
+            if n <= 6 && keys.suffix(2).elementsEqual("gn".utf8) {
+                buffer.swapAt(n - 1, n)
+                probe(buffer.dropFirst(), limit: 3)
+                for word in options where word.match == .exact && word.boundaries == 1
+                        && word.frequency >= 2_000 && word.text.utf8.count == 3 {
+                    hits.append(Correction(text: word.text, edit: .swap,
+                                           score: log(Double(word.frequency)) + 2.3, frequency: word.frequency))
+                }
+                buffer.swapAt(n - 1, n)
+            }
+            buffer.remove(at: 1)
+            for i in 0..<n {
+                if i > 0 { buffer[i] = keys[keys.startIndex + i - 1] }
+                let c = keys[keys.startIndex + i]
+                let bit: UInt64 = 1 << i
+                probe(buffer[...], limit: 16)
+                for word in options {
+                    let positions = word.boundaries >> 8
+                    let restored = UInt8(truncatingIfNeeded: word.boundaries)
+                    if c == restored {
+                        // The same byte was removed on both sides, at adjacent
+                        // positions. Moving it further would take multiple edits.
+                        if positions & bit == 0 && positions & ((bit << 1) | (bit >> 1)) != 0 {
+                            offer(word, .swap, 2.3)
+                        }
+                    } else if positions & bit != 0 && Self.adjacent(c, restored) {
+                        offer(word, .neighbor, i == 0 ? -0.7 : 0.2)
+                    }
+                }
+                let left = i > 0 ? buffer[i] : 0
+                let right = i + 1 < n ? buffer[i+1] : 0
+                guard c != left else { continue }
+                probe(buffer.dropFirst(), limit: 4)
+                for word in options where word.match == .exact && word.boundaries != 1 {
+                    if c == right { offer(word, .repeated, 1.9) }
+                    else {
+                        let nearby = Self.adjacent(c, left) || Self.adjacent(c, right)
+                        offer(word, .extra, (nearby ? 0.4 : -1.5) - (i == 0 || i == n-1 ? 0.8 : 0))
+                    }
+                }
+            }
+        }
+        return hits.sorted { $0.score > $1.score }
+    }
+}

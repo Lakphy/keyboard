@@ -1,5 +1,6 @@
 import AppKit
 import KeyboardCore
+import KeyboardDiagnostics
 import KeyboardPinyin
 import KeyboardEnglish
 import KeyboardPreferences
@@ -7,6 +8,9 @@ import KeyboardPreferences
 @MainActor protocol TextClient: AnyObject {
     func mark(_ text: NSAttributedString, caret: Int)
     func insert(_ text: String)
+    var selection: NSRange { get }
+    var markedSelection: NSRange { get }
+    var secureInput: Bool { get }
     var caretRect: NSRect { get }
     var clientLevel: Int { get }
     var followsDigit: Bool? { get }
@@ -27,7 +31,21 @@ let insertion = NSRange(location: NSNotFound, length: 0)
     private let engine: PinyinEngine
     private let panel: CandidatePanel
     private let preferences: PreferenceStore
-    weak var client: (any TextClient)?
+    private let runtime: Runtime
+    private let usage: SessionDiagnostics
+    private var learningRevision: UInt64
+    private weak var client: (any TextClient)?
+    // Only keyboard's own confirmed characters can enter pinyin.context.
+    // Between compositions tie them to a collapsed UTF-16 insertion point
+    // and a single owner of the shared panel. Never read surrounding text.
+    private struct ContextAnchor: Equatable {
+        let offset: Int
+        let revision: UInt64
+    }
+    private var anchor: ContextAnchor?
+    private var composingAfter: ContextAnchor?
+    private var sensitiveSequence = false
+    private var predictionTask: Task<Void, Never>?
     private var cadence = TypingCadence()
     private var interruptedNumber = false
     private var lastMarked = ""
@@ -45,6 +63,9 @@ let insertion = NSRange(location: NSNotFound, length: 0)
 
     init(client: any TextClient, runtime: Runtime, deferPresentation: Bool = false) {
         self.deferPresentation = deferPresentation
+        self.runtime = runtime
+        usage = SessionDiagnostics(runtime.diagnostics)
+        learningRevision = runtime.learningRevision
         self.client = client
         engine = runtime.engine
         pinyin = Composition(engine: runtime.engine, suggestions: runtime.english)
@@ -57,6 +78,17 @@ let insertion = NSRange(location: NSNotFound, length: 0)
 
     func handle(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown else { return false }
+        // Modified Tab, selection shortcuts and editor commands must never
+        // navigate a prediction, even after the user has pressed plain Tab.
+        if anchor != nil && !event.modifierFlags.intersection([.command, .control, .option, .capsLock, .shift]).isEmpty {
+            clearContext()
+        }
+        let handled = handleKeyDown(event)
+        if !handled { clearContext() }
+        return handled
+    }
+
+    private func handleKeyDown(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags
         guard flags.intersection([.command, .control]).isEmpty else { return false }
         if flags.contains(.option) {
@@ -122,7 +154,7 @@ let insertion = NSRange(location: NSNotFound, length: 0)
             if composition.isWordCompletion {
                 if flags.contains(.shift) { return send(.move(-1)) }
                 let chosen = !composition.navigating && composition.candidates.count > 1 ? 1 : composition.selection
-                return send(.select(chosen))
+                return send(.select(chosen), tab: true)
             }
             let backwards = flags.contains(.shift)
             if composition.expanded {
@@ -158,10 +190,24 @@ let insertion = NSRange(location: NSNotFound, length: 0)
         42: ("\\", "|"), 43: (",", "<"), 44: ("/", "?"), 47: (".", ">"), 50: ("`", "~")
     ]
 
-    @discardableResult func send(_ key: InputKey) -> Bool {
+    @discardableResult func send(_ key: InputKey, tab: Bool = false) -> Bool {
+        if learningRevision != runtime.learningRevision || (composingAfter.map { $0.revision != panel.revision } ?? false) {
+            clearContext()
+            learningRevision = runtime.learningRevision
+        }
+        let secure = (usage.recorder.enabled || preferences.learningEnabled) && client?.secureInput != false
+        usage.begin(composing: composition.isActive, continuing: anchor != nil, secure: secure || sensitiveSequence)
+        if secure {
+            clearContext()
+            sensitiveSequence = true
+        }
+        pinyin.allowsSelectionLearning = !sensitiveSequence
+        if anchor != nil, !composition.isActive, handlePrediction(key) { return true }
         if composition.isLiteral {
             composition.usePunctuation = !composition.isWordCompletion && preferences.chinesePunctuation
-            return apply(composition.handle(key))
+            let result = composition.handle(key)
+            if key == .enter, case .commit = result { usage.record(.rawReturn) }
+            return apply(result)
         }
         // Shift starts one English word. Subsequent letters keep their own
         // case, including after Shift is released. Never flush a second
@@ -201,6 +247,7 @@ let insertion = NSRange(location: NSNotFound, length: 0)
                 return apply(composition.handle(.shortenSegment))
             case .character("="), .character("]"), .page(1):
                 if !composition.expanded && !composition.candidates.isEmpty {
+                    usage.record(.expanded)
                     return apply(composition.handle(.toggleExpansion))
                 }
             default: break
@@ -219,34 +266,215 @@ let insertion = NSRange(location: NSNotFound, length: 0)
         case .character: interruptedNumber = false
         default: break
         }
+        let confirmed = composition === pinyin && composition.isActive && key.confirmsCandidate
+        if confirmed, preferences.learningEnabled, composition.candidates.indices.contains(confirmation),
+           Self.isSensitive(pinyin.context + composition.candidates[confirmation].text) {
+            pinyin.allowsSelectionLearning = false
+        }
+        let wasExpanded = composition.expanded
+        let first: String?
+        if confirmed, confirmation > 0, usage.active, usage.recorder.captureChoices,
+           composition.candidates.indices.contains(confirmation), let head = composition.candidates.first,
+           !Self.isSensitive(head.text), engine.isDictionaryPair(input: composition.raw, first: head.text,
+                                                                chosen: composition.candidates[confirmation].text) {
+            first = head.text
+        } else { first = nil }
+        let start: UInt64?
+        if usage.active, case .character(let c) = key, c.isASCII, c.isLetter {
+            start = DispatchTime.now().uptimeNanoseconds
+        } else { start = nil }
         let result = composition.handle(key, precedingDigit: precedingDigit)
+        usage.measure(.conversion, start: start)
+        if start != nil, result == .refresh, composition.candidates.isEmpty { usage.record(.emptyList) }
+        usage.interaction(key, result: result, expanded: composition.expanded, wasExpanded: wasExpanded)
+        if usage.active, confirmed, case .commit(let text) = result, Self.isSensitive(pinyin.context + text) {
+            usage.suppress()
+        }
+        let choice = usage.confirmation(composition.lastChoice, key: key, tab: tab, result: result,
+                                        context: !composition.context.isEmpty,
+                                        first: first)
         if !composition.expanded && composition.selection >= composition.pageSize
             && composition.candidates.indices.contains(composition.selection) {
+            usage.record(.expanded)
             return apply(composition.handle(.toggleExpansion))
         }
-        return apply(result, confirmation: confirmation, inlineEdit: editing && key.isTypingKey)
+        return apply(result, confirmation: confirmation, inlineEdit: editing && key.isTypingKey,
+                     confirmed: confirmed, feedback: choice)
     }
 
     func commitRaw() {
+        clearContext()
         cadence = TypingCadence()
-        _ = apply(composition.endComposition(), animated: false)
+        _ = apply(composition.endComposition(), forced: true)
     }
 
     func hide() {
+        clearContext()
         cadence = TypingCadence()
         interruptedNumber = false
         level = nil
         panel.dismiss(for: self)
     }
 
-    private func apply(_ result: InputResult, animated: Bool = true, confirmation: Int? = nil,
-                       inlineEdit: Bool = false) -> Bool {
+    private func clearContext() {
+        usage.resetContext()
+        composingAfter = nil
+        sensitiveSequence = false
+        if anchor != nil {
+            predictionTask?.cancel()
+            predictionTask = nil
+            anchor = nil
+            if panel.predictions(for: self) != nil { panel.dismiss(for: self) }
+        }
+        if !pinyin.context.isEmpty { pinyin.context = "" }
+    }
+
+    // Both ends of a learned pair must be real, adjacent confirmations. Check
+    // the live marked span before the host replaces it. A prediction has no
+    // marked text, so its collapsed insertion point must still be unchanged.
+    private func confirmedOffset(in client: any TextClient, verifying: Bool) -> Int? {
+        guard preferences.learningEnabled || verifying, !sensitiveSequence else { return nil }
+        let previous = composingAfter ?? anchor
+        let revision = panel.revision
+        let marked = client.markedSelection
+        let selection = client.selection
+        let start = previous?.offset ?? marked.location
+        guard start >= 0, start != NSNotFound, start <= Int.max - lastMarkedCaret else { return nil }
+        let valid = if anchor == nil {
+            marked == NSRange(location: start, length: lastMarked.utf16.count)
+                && selection == NSRange(location: start + lastMarkedCaret, length: 0)
+        } else {
+            marked.location == NSNotFound && selection == NSRange(location: start, length: 0)
+        }
+        guard valid, (previous?.revision ?? revision) == panel.revision, learningRevision == runtime.learningRevision,
+              previous == (composingAfter ?? anchor), !client.secureInput else { return nil }
+        return start
+    }
+
+    private static let sensitiveTerms = [
+        "密码", "口令", "密钥", "私钥", "验证码", "助记词", "安全码", "身份证", "银行卡", "信用卡号", "手机号"
+    ]
+
+    private static func isSensitive(_ text: String) -> Bool {
+        sensitiveTerms.contains { text.contains($0) }
+    }
+
+    private func remember(_ text: String, in client: any TextClient, after offset: Int?) {
+        composingAfter = nil
+        guard level != nil, !text.isEmpty, text.unicodeScalars.allSatisfy({ $0.properties.isIdeographic }) else {
+            clearContext()
+            return
+        }
+        let combined = pinyin.context + text
+        if sensitiveSequence || client.secureInput || (preferences.learningEnabled && Self.isSensitive(combined)) {
+            clearContext()
+            sensitiveSequence = true
+            return
+        }
+        let revision = panel.revision
+        let range = client.selection
+        guard range.length == 0, range.location != NSNotFound, range.location >= text.utf16.count,
+              level != nil, panel.revision == revision, learningRevision == runtime.learningRevision else {
+            clearContext()
+            return
+        }
+        if preferences.learningEnabled {
+            guard let offset, range.location - text.utf16.count == offset else { clearContext(); return }
+            if !pinyin.context.isEmpty { engine.recordContinuation(after: pinyin.context, text: text) }
+        }
+        pinyin.context = String(combined.suffix(12))
+        anchor = ContextAnchor(offset: range.location, revision: revision)
+        guard preferences.showPredictions else { return }
+        // Do no model lookup or caret geometry work during rapid typing.
+        // Keep the normal commit animation and the new row from overlapping.
+        predictionTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(155))
+            guard !Task.isCancelled else { return }
+            self?.offerPredictions()
+        }
+    }
+
+    private var isAtAnchor: Bool {
+        guard let anchor, panel.revision == anchor.revision, client?.secureInput == false,
+              learningRevision == runtime.learningRevision else { return false }
+        // An IMK round trip can reenter the controller or deactivate it.
+        return client?.selection == NSRange(location: anchor.offset, length: 0)
+            && self.anchor == anchor && panel.revision == anchor.revision
+    }
+
+    private func offerPredictions() {
+        predictionTask = nil
+        guard let anchor, let client, !composition.isActive, preferences.showPredictions else { return }
+        guard isAtAnchor else { clearContext(); return }
+        let limit = preferences.automaticSizing ? 9 : preferences.pageSize
+        let start = usage.active ? DispatchTime.now().uptimeNanoseconds : nil
+        let words = pinyin.predictions(after: pinyin.context, limit: limit)
+        usage.measure(.prediction, start: start)
+        guard !words.isEmpty else { usage.record(.predictionEmpty); return }
+        let rect = client.caretRect
+        guard Self.usableCaret(rect), let level, self.anchor == anchor, panel.revision == anchor.revision else { return }
+        panel.showPredictions(for: self, words: words, at: rect, clientLevel: level, limit: limit) { [weak self] key in
+            guard let self, self.anchor != nil, !self.composition.isActive else { return }
+            self.send(key)
+        }
+        if self.anchor == anchor {
+            if let strip = panel.predictions(for: self) { usage.shown(strip.cells) }
+            self.anchor = ContextAnchor(offset: anchor.offset, revision: panel.revision)
+        }
+    }
+
+    // The passive row only accepts clicks, Tab and Esc. Returning false
+    // resumes the normal punctuation, spelling and editor key paths.
+    private func handlePrediction(_ key: InputKey) -> Bool {
+        if case .character(let c) = key, c.isASCII && c.isLowercase {
+            guard isAtAnchor else { clearContext(); return false }
+            predictionTask?.cancel()
+            predictionTask = nil
+            if panel.predictions(for: self) != nil { usage.resumedTyping() }
+            if preferences.learningEnabled || usage.comparing { composingAfter = anchor }
+            anchor = nil
+            // The next spelling replaces the current row in the same panel.
+            return false
+        }
+        guard preferences.showPredictions, let strip = panel.predictions(for: self),
+              let action = PredictionAction.resolve(key, selection: strip.selection, count: strip.cells.count),
+              isAtAnchor else {
+            clearContext()
+            return false
+        }
+        switch action {
+        case .dismiss:
+            usage.record(.predictionDismissed)
+            clearContext()
+            return true
+        case .highlight(let index):
+            panel.highlightPrediction(for: self, at: index)
+            return true
+        case .commit(let index):
+            let text = strip.cells[index].text
+            if usage.active, Self.isSensitive(pinyin.context + text) { usage.suppress() }
+            return apply(.commit(text), confirmed: true, feedback: usage.prediction(index, key: key))
+        }
+    }
+
+    private static func usableCaret(_ rect: NSRect) -> Bool {
+        rect.origin.x.isFinite && rect.origin.y.isFinite &&
+            rect.width.isFinite && rect.height.isFinite && rect != .zero &&
+            NSScreen.screens.contains(where: { $0.frame.contains(rect.origin) })
+    }
+
+    private func apply(_ result: InputResult, forced: Bool = false, confirmation: Int? = nil,
+                       inlineEdit: Bool = false, confirmed: Bool = false,
+                       feedback: SessionDiagnostics.Confirmation? = nil) -> Bool {
         guard let client else { hide(); return false }
         switch result {
-        case .pass: return false
+        case .pass:
+            if !composition.isActive { clearContext() }
+            return false
         case .clear, .commit:
+            let offset = confirmed ? confirmedOffset(in: client, verifying: feedback?.needsVerification == true) : nil
             let exit: StripExit
-            if !animated || lastMarked.isEmpty {
+            if forced || lastMarked.isEmpty {
                 exit = .immediate
             } else {
                 let change = cadence.record(at: CACurrentMediaTime())
@@ -258,8 +486,20 @@ let insertion = NSRange(location: NSNotFound, length: 0)
             composition = pinyin
             panel.dismiss(for: self, effect: exit, confirmation: confirmation)
             if case .commit(let text) = result {
+                let revision = panel.revision
                 client.insert(text)
+                if confirmed, panel.revision == revision { remember(text, in: client, after: offset) }
+                else { clearContext() }
+                if let feedback, !client.secureInput {
+                    let verified = offset.map { start in
+                        anchor.map { $0.offset - text.utf16.count == start && $0.revision == revision } ?? false
+                    } ?? false
+                    usage.inserted(feedback, text: text, verified: verified)
+                } else {
+                    usage.resetContext()
+                }
             } else {
+                clearContext()
                 client.mark(NSAttributedString(string: ""), caret: 0)
             }
         case .refresh:
@@ -279,11 +519,7 @@ let insertion = NSRange(location: NSNotFound, length: 0)
             // at the start of the marked text and does not count as typing.
             if textChanged {
                 let rect = client.caretRect
-                if rect.origin.x.isFinite && rect.origin.y.isFinite &&
-                    rect.width.isFinite && rect.height.isFinite && rect != .zero &&
-                    NSScreen.screens.contains(where: { $0.frame.contains(rect.origin) }) {
-                    lastCaret = rect
-                }
+                if Self.usableCaret(rect) { lastCaret = rect }
                 if level == nil { level = client.clientLevel }
             }
             let change: StripUpdate = textChanged ? cadence.record(at: CACurrentMediaTime()) : .interaction
@@ -294,12 +530,52 @@ let insertion = NSRange(location: NSNotFound, length: 0)
                        change: change) { [weak self] key in
                 self?.send(key)
             }
+            if let previous = composingAfter {
+                composingAfter = ContextAnchor(offset: previous.offset, revision: panel.revision)
+            }
         }
         return true
     }
 }
 
+enum PredictionAction: Equatable {
+    case highlight(Int), commit(Int), dismiss
+
+    // Only visible cells are addressable. A nil selection means the user
+    // has not explicitly entered the row using the plain Tab key.
+    static func resolve(_ key: InputKey, selection: Int?, count: Int) -> Self? {
+        guard count > 0 else { return nil }
+        let indices = 0..<count
+        if let selection, !indices.contains(selection) { return nil }
+        switch key {
+        case .cancel: return .dismiss
+        case .cycleTone: return .highlight(((selection ?? -1) + 1) % count)
+        case .select(let index): return indices.contains(index) ? .commit(index) : nil
+        default: break
+        }
+        guard let selection else { return nil }
+        switch key {
+        case .move(let delta):
+            return .highlight(max(0, min(count - 1, selection + delta)))
+        case .space, .enter:
+            return .commit(selection)
+        case .character(let c) where c.isASCII && c.isNumber:
+            let index = (c.wholeNumberValue ?? 0) - 1
+            return indices.contains(index) ? .commit(index) : nil
+        default: return nil
+        }
+    }
+}
+
 private extension InputKey {
+    var confirmsCandidate: Bool {
+        switch self {
+        case .space, .enter, .select: true
+        case .character(let c): c.isASCII && c.isNumber
+        default: false
+        }
+    }
+
     // Include punctuation that commits the default candidate. Number keys
     // and explicit selections keep the feedback for the chosen slot.
     var isTypingKey: Bool {

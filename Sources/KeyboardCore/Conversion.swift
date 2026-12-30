@@ -58,6 +58,13 @@ public extension ConversionEngine {
     func spellingSymbol(_ character: Character) -> SpellingSymbol? { nil }
 }
 
+/// The client owns the history. A shared engine must never remember another
+/// client's surrounding text or request text from the host application.
+public protocol ContextualConversionEngine: ConversionEngine {
+    func convert(_ input: String, preceding: String, afterDeletion: Bool) -> Conversion
+    func predictions(after context: String, limit: Int) -> [String]
+}
+
 /// Candidate ordering is shared by keyboard commands and the expanded panel.
 public enum CandidateCategory: Int, CaseIterable, Sendable {
     case frequency, radical, strokes, emoji, structure

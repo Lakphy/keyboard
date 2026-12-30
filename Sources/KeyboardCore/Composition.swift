@@ -18,6 +18,24 @@ public final class Composition {
     public let isWordCompletion: Bool
     public var pageSize: Int { didSet { pageSize = min(9, max(1, pageSize)) } }
     public var usePunctuation = true
+    /// A client can suspend learning locally without mutating the shared engine.
+    public var allowsSelectionLearning = true
+    /// Lifetime is managed by the text session, across composition resets.
+    public var context = ""
+
+    public func predictions(after context: String, limit: Int) -> [String] {
+        guard limit > 0, !context.isEmpty,
+              let predictor = engine as? any ContextualConversionEngine else { return [] }
+        return predictor.predictions(after: context, limit: limit)
+    }
+
+    private func contextualConversion(_ code: String, afterDeletion: Bool = false) -> Conversion {
+        if (!context.isEmpty || !selectedParts.isEmpty),
+           let predictor = engine as? any ContextualConversionEngine {
+            return predictor.convert(code, preceding: context + prefix, afterDeletion: afterDeletion)
+        }
+        return afterDeletion ? engine.convert(code, context: .afterDeletion) : engine.convert(code)
+    }
     public private(set) var raw = ""
     public private(set) var display = ""
     public private(set) var candidates: [Candidate] = []
@@ -150,6 +168,7 @@ public final class Composition {
     }
 
     @discardableResult public func reset() -> InputResult {
+        lastChoice = nil
         pendingPeriod = nil
         literalStart = nil
         raw = ""
@@ -183,8 +202,7 @@ public final class Composition {
         else if isWordCompletion { conversion = engine.convert(raw) }
         else if raw.contains(where: \.isSpellingSeparator) { conversion = convertWithSeparators(raw) }
         else if selectedParts.last?.code.last?.isNumber == true { conversion = engine.convert(raw, context: .afterNumber) }
-        else if afterDeletion { conversion = engine.convert(raw, context: .afterDeletion) }
-        else { conversion = engine.convert(raw) }
+        else { conversion = contextualConversion(raw, afterDeletion: afterDeletion) }
         unfiltered = conversion
         tone = 0
         category = .frequency
@@ -238,7 +256,7 @@ public final class Composition {
         }
         let code = String(raw.prefix(end))
         let left = code.contains(where: \.isSpellingSeparator)
-            ? convertWithSeparators(code) : engine.convert(code, context: .afterDeletion)
+            ? convertWithSeparators(code) : contextualConversion(code, afterDeletion: true)
         // Preserve already recognized syllable boundaries. A stand-alone
         // prefix or suffix need not be in the lexicon (e.g. half a phrase).
         var spelling = unfiltered?.markedText ?? raw
@@ -320,9 +338,32 @@ public final class Composition {
         isActive ? finish(prefix + raw) : .pass
     }
 
+    /// Describes a real selection during the last handle call, even when
+    /// finish() has already reset the list. Never retain the spelling or text.
+    public struct Choice {
+        public let index: Int
+        public let match: Conversion.Match
+        public let initials: Int
+        public let english, filtered, segment, assembled, completePair: Bool
+    }
+    public private(set) var lastChoice: Choice?
+
     private func choose(_ index: Int) -> InputResult {
         guard candidates.indices.contains(index) else { return .refresh }
         let candidate = candidates[index]
+        let match = unfiltered?.match ?? .fallback
+        var initials = 0
+        if match == .abbreviated, let marked = unfiltered?.markedText {
+            let syllables = marked.split(separator: " ")
+            if syllables.allSatisfy({ $0.utf8.count == 1 }) { initials = syllables.count }
+        }
+        let length = raw.count
+        let choice = Choice(index: index, match: match, initials: initials,
+                            english: isWordCompletion || (candidate.isSupplementary && candidate.text.utf8.allSatisfy { $0 < 128 }),
+                            filtered: tone != 0 || category != .frequency,
+                            segment: candidate.consumed < length, assembled: !selectedParts.isEmpty || pendingPeriod != nil,
+                            completePair: candidates[0].consumed == length && !candidate.isSupplementary && !candidates[0].isSupplementary)
+        defer { lastChoice = choice }
         if pendingPeriod != nil, candidate.consumed < raw.count {
             pendingPeriod = nil
             return finish(prefix + candidate.text + raw.dropFirst(candidate.consumed) + ".")
@@ -332,7 +373,8 @@ public final class Composition {
         }
         let final = prefix + candidate.text
         let input = original
-        if !candidate.isSupplementary, !input.contains(where: \.isSpellingSeparator), !selectedParts.contains(where: \.verbatim) {
+        if allowsSelectionLearning, !candidate.isSupplementary, !input.contains(where: \.isSpellingSeparator),
+           !selectedParts.contains(where: \.verbatim) {
             engine.recordSelection(input: input, text: final)
         }
         return finish(final)
@@ -481,6 +523,7 @@ public final class Composition {
     }
 
     public func handle(_ key: InputKey, precedingDigit: Bool? = nil) -> InputResult {
+        lastChoice = nil
         let wasDigit = precedingDigit ?? afterDigit
         afterDigit = false
         if let start = literalStart { return editLiteral(key, start: start) }

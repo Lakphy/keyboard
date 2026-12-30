@@ -5,6 +5,9 @@ keyboard 的内置拼音词库、汉字数据及二进制索引由下列开放�
 - [Rime 袖珍简化字拼音](https://github.com/rime/rime-pinyin-simp/blob/615f87326eb3a03bc529c1e0c63b2f6bd30fa456/pinyin_simp.dict.yaml)，Apache License 2.0。提供单字、常用词、读音与输入法权重，源自 [Android Open Source Project 的 PinyinIME](https://android.googlesource.com/platform/packages/inputmethods/PinyinIME/)。
 - [pinyin-pro-data](https://github.com/chinese-data/pinyin-pro-data/blob/815fe17f80fc7a76aa2b21a842e68229e4b72a4a/data/complete.json)，MIT License。使用其为结巴分词词典添加的读音及随附词频。
 - [结巴中文分词](https://github.com/fxsjy/jieba/blob/67fa2e36e72f69d9134b8a1037b83fbb070b9775/jieba/dict.txt)，MIT License。为上项提供词条与原始词频。
+- [THUOCL 清华大学开放中文词库](https://github.com/thunlp/THUOCL/tree/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data)，[MIT License](https://github.com/thunlp/THUOCL/blob/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/LICENSE)。取 IT、财经、成语、医学四表中符合词长和文档频数要求的词。IT 表的频数来自 CSDN 博客，其他三表来自新浪新闻。韩世依、张钰晖、马云山、涂存超、郭志芃、刘知远、孙茂松，《THUOCL：清华大学开放中文词库》，2016。
+- [Unicode CLDR 48 简体中文名称](https://github.com/unicode-org/cldr-json/tree/4d06be52b51bb2f75688d0abe55c52a66afed790/cldr-json/cldr-localenames-full/main/zh)，[Unicode License v3](https://github.com/unicode-org/cldr-json/blob/4d06be52b51bb2f75688d0abe55c52a66afed790/LICENSE)。从 `languages.json` 与 `territories.json` 提取语言和地区名。
+- [modood 中国行政区划数据](https://github.com/modood/Administrative-divisions-of-China/tree/c49d495b40ac73eb1a66f6eeae5f8fd10696f035/dist)，[WTFPL v2](https://github.com/modood/Administrative-divisions-of-China/blob/c49d495b40ac73eb1a66f6eeae5f8fd10696f035/LICENSE)。从截至 2023 年 6 月的 `cities.json` 与 `areas.json` 提取部分地名，并按隶属关系组合市、区名。拼音词库只收录名称。
 - [Unicode 17.0.0 Unihan](https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip)，[Unicode License v3](https://www.unicode.org/license.txt)。以 [UAX #38](https://www.unicode.org/reports/tr38/) 中的 `kRSUnicode`、`kTotalStrokes` 和 `kMandarin` 为依据，取首个部首编号、总笔画和普通话首读音的声调。固定使用 17.0 版本，以保留简体字中「草」九画、「这」七画等常见计数。Unihan 之外的「〇」归入囗部，计一画，读 líng，参照 [CNS 11643](https://www.cns11643.gov.tw/wordView.jsp?ID=82499&SN=&lang=tw) 和[汉典](https://zdic.net/hans/%E3%80%87)。
 - [Yi Bai 汉字结构数据](https://github.com/yi-bai/ids/blob/2f5edf58fe49e4a0dcaba73097756c5f0172da07/ids_lv1.txt)，MIT License。采用首个主要表意文字描述序列（IDS），移除附加标记并校验结构。三叠字中的重复部件展开为三个相同部分。
 
@@ -12,7 +15,42 @@ keyboard 的内置拼音词库、汉字数据及二进制索引由下列开放�
 
 日常搭配按语义和语法分组，覆盖出行、票务、收发快递、点餐、购物、办公、日期和设备操作。每组仅组合列明的前后成分。例如「下周三」可接「上午」或「下午」。读音取自基础词库，个别多音字依上下文指定。与已有词条重合时保留较高的权重。
 
+`Tools/Lexicon/domains.py` 合并上述领域词表、地名和项目编写的 `Tools/Lexicon/contemporary.txt`。只补充基础词库缺少的词，按最长匹配复用已有词组读音，另行标注部分多音字。外部词条与已有全拼重合时，权重不超过原首词的一半。手编现代词在该全拼的原最高权重低于 29 时可提升到 29。
+
+离线重建可执行 `python3 Tools/Lexicon/build.py 源文件目录`。将 `pinyin_simp.dict.yaml`、`complete.json`、`THUOCL_IT.txt`、`THUOCL_caijing.txt`、`THUOCL_chengyu.txt`、`THUOCL_medical.txt`、`languages.json`、`territories.json`、`cities.json` 和 `areas.json` 的上述版本放在同一目录内。在线和离线重建均逐文件校验 SHA-256。
+
 如需重建 `Data/characters.tsv`，请在生成拼音词库后执行 `python3 Tools/Lexicon/characters.py`。该脚本核对固定版本数据的 SHA-256，仅收录词库用字。各列依次为汉字、康熙部首编号、总笔画、首读音声调、IDS、英文逗号分隔的带调拼音。声调 0 表示轻声或未标调。第五列在无可用拆分结构时留空。第六列以 Unihan 的 `kMandarin` 为先，补入 `kTGHZ2013` 和 `kXHC1983` 中的普通话读音，保留顺序并去重。
+
+## 联想统计模型与评测语料
+
+基础联想模型使用 LCCC-base 训练集和 Mozilla Common Voice 的三份简体中文文本统计连续一至四个汉字的出现次数。`Tools/Language/corpus.py` 校验四个输入文件的 SHA-256，调用 `count.cpp` 分段计数并过滤低频片段。`Tools/Language/build.py` 将统计分数与拼音词表、手编搭配合并，生成 `Data/Language/contexts.kbl`。`Tools/Language/conversation.py` 只从同一训练统计中筛选高频口语片段，人工核对后用基础词表注音，生成 `Data/Language/conversation.tsv`。`Tools/Language/continuations.py` 从同样四份训练文本提取一至四字前文后的单字及词表内双字词，利用分词和片段边界统计生成 `Data/Language/next.kbw`。使用同一组已核验的训练流，`Tools/Language/links.cpp` 统计由分词边界标识的词和已收录复合词，以及与近邻词的共现。`linkrank.cpp` 过滤并量化生成 `Data/Language/links.kbt`。独立盲测不生成任何随包词条或模型数据。应用包含量化分数和候选索引，不附带原始语料文件、逐句记录、录音或预训练模型。
+
+### 跨词关联数据
+
+`Data/Language/topics.kbs` 由 LCCC-base 训练集与中文维基百科贡献者的条目生成。使用 [Wikimedia 中文维基百科 20231101 导出](https://huggingface.co/datasets/wikimedia/wikipedia/tree/b04c8d1ceb2f5cd4588862100d08de323dccfbaa/20231101.zh)第 0 分片前 100,000 篇。各条目的作者和修改历史可通过导出文件中的原条目链接及[中文维基百科](https://zh.wikipedia.org/)的「查看历史」查询。变更包括简化字形、提取连续汉字段、按项目词典分词、汇总共现、折扣、筛选和量化。该独立衍生数据文件按 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) 提供，不受项目原创代码的保留权利声明限制。评测语料仅作本机评估，未加入该表。
+
+离线处理使用 BYVoid 及 OpenCC 贡献者的 [OpenCC 1.1.9 TSCharacters 字符映射](https://github.com/BYVoid/OpenCC/blob/ver.1.1.9/data/dictionary/TSCharacters.txt)，取首个简化字。原表不随应用分发。[Apache License 2.0](https://github.com/BYVoid/OpenCC/blob/ver.1.1.9/LICENSE) 全文见下文。
+
+### 简拼词典与上下文向量
+
+`Data/Language/initials.tsv` 与 `Data/Language/initials.kbr` 两个独立数据文件采用 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) 提供。它们沿用上文的中文维基百科、OpenCC、拼音词表和口语来源及署名，另取以下词表。
+
+- [WikidataLabels，2022-01-03 版本](https://huggingface.co/datasets/rayliuca/WikidataLabels/tree/122b626f6127ca111659a4354590845b30736f9a) 的 zh、zh-cn、zh-hans 实体标签。[Wikidata 数据按 CC0 发布](https://www.wikidata.org/wiki/Wikidata:Licensing)。
+- [清华大学开放中文词库](https://github.com/thunlp/THUOCL/tree/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data) 前述四表及动物、汽车、地名、美食、法律和历史名人六表。MIT 授权及署名见上文及下文全文。
+
+补充词条经频率和词内关联过滤、简繁归一、读音匹配、人工纠正及权重调整。向量表取 LCCC-base 训练集和上文同一批 100,000 篇百科文章，提取左文及词典内目标，进行对比训练、量化、按读音编组和聚类。续词排序的两组系数也用这两份训练流拟合。文档中的外部评测数据仅在本机用于研究，未随包分发，没有用于拟合或收词。
+
+### LCCC-base 1.0.0
+
+[THU-COAI 的数据集说明](https://huggingface.co/datasets/thu-coai/lccc/blob/9022ba27075f75c2f59d57d7fa5f42e8d1151aec/README.md)与 [CDial-GPT 的许可文件](https://github.com/thu-coai/CDial-GPT/blob/81064865221d3503251d633f3d0b651004c938a6/LICENSE)均列明 MIT License，Copyright (c) 2020 lemon234071。完整条款见本页 [MIT License](#mit-license)。
+
+上游[数据加载脚本](https://huggingface.co/datasets/thu-coai/lccc/blob/9022ba27075f75c2f59d57d7fa5f42e8d1151aec/lccc.py)为 `base` 指定了 `silver/lccc` 镜像。keyboard 固定使用[镜像版本 5bd582f](https://huggingface.co/datasets/silver/lccc/tree/5bd582fa28cd7143f2f9c852e08e23089d677c44)，其中 `lccc_base_train.jsonl.gz` 用于统计，`lccc_base_test.jsonl.gz` 仅供 `Tests/Regression/dialogue.py` 和 `Tests/Regression/infix.py` 评测。测试集不参与模型构建。
+
+Yida Wang, Pei Ke, Yinhe Zheng, Kaili Huang, Yong Jiang, Xiaoyan Zhu, Minlie Huang. [A Large-Scale Chinese Short-Text Conversation Dataset](https://arxiv.org/abs/2008.03946). NLPCC 2020.
+
+### Mozilla Common Voice
+
+采用 Mozilla Common Voice 社区贡献的 [zh-CN 句子库](https://github.com/common-voice/common-voice/tree/12b7bd6df9ee52b594464b0d6664742619d91df1/server/data/zh-CN)中版本 `12b7bd6` 的 `cn.txt`、`sentence-collector.txt` 和 `wiki.zh-cn.txt`。这些文本按数据目录所附的 [CC0 1.0 Universal 全文](https://github.com/common-voice/common-voice/blob/12b7bd6df9ee52b594464b0d6664742619d91df1/server/data/LICENSE)提供。
 
 ## 笔画输入数据
 
@@ -297,7 +335,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-## Unicode Unihan
+## Unicode Unihan 与 CLDR
 
 ```
 UNICODE LICENSE V3
@@ -305,6 +343,7 @@ UNICODE LICENSE V3
 COPYRIGHT AND PERMISSION NOTICE
 
 Copyright © 1991-2026 Unicode, Inc.
+Copyright © 2015-2024 Unicode, Inc.
 
 NOTICE TO USER: Carefully read the following legal agreement. BY
 DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
@@ -342,12 +381,16 @@ authorization of the copyright holder.
 
 ```
 
-## Yi Bai IDS
+## MIT License
+
+以下条款分别适用于 Yi Bai IDS、THUOCL 和 LCCC-base。
 
 ```
 MIT License
 
 Copyright (c) 2021 Yi Bai
+Copyright (c) 2018 THUNLP
+Copyright (c) 2020 lemon234071
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

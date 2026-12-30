@@ -23,18 +23,25 @@ make preview
 
 `make preview` 打开独立的试打窗口，无需安装或切换系统输入源。预览与已安装版本共用设置、个人词库和学习记录。在预览中改动这些数据也会影响正式输入源。
 
+预览和应用自检不记录日常诊断。已安装的输入源可从设置中打开「诊断」，也可通过命令行查看[本机汇总与指标定义](Diagnostics.md)。
+
 ## 验证
 
-在已登录图形桌面的 Mac 上运行 `make verify`。此命令不会安装输入法或更改当前输入源。它依次执行下表前四项。
+在已登录图形桌面的 Mac 上运行 `make verify`。此命令不会安装输入法或更改当前输入源。它依次执行下表前六项。
 
 | 命令 | 检查内容 |
 | --- | --- |
 | `make test` | 版本与草稿保护、引擎、选词会话、设置、学习记录、视图布局及 NSTextView 交互 |
 | `make check` | 应用包签名、图标引用、独立连接名的 IMKServer 和 48 轮跨帧交互 |
 | `make check-mixed` | 对照加入英文前后的拼音候选和预编辑文字，逐条校验词库中 j、q、x 后的 v 和 u 拼写，并验证所有笔顺编码的汉字候选和消耗长度。详见[混排记录](English/mixed.md) |
+| `python3 -B Tests/Regression/replay_check.py .build/release/keyboard-tool build/pinyin.kbd build/contexts.kbl` | 用合成序列检查学习顺序、预测因果关系和换场隔离 |
 | `python3 Tests/Regression/compare.py` | 80 组拼音固定样本，检查首选和前七项命中数 |
+| `python3 Tests/Regression/association.py` | 240 组固定样例，分开统计拼音、同音消歧和续词。[词库重建、原生对照和训练重合审计](Association-v2.md) |
 | `python3 Tests/Regression/field.py` | 60 组常用输入。加 `--cases holdout` 可复测另 30 组已公开的历史样本 |
-| `make bench` | 逐字符运行 4,560 次引擎查询并汇总分位数，不计跨进程通信和绘制耗时 |
+| `python3 -B Tests/Regression/blind.py --prepare` | 校验已缓存的外部语料、排重记录、词界与任务清单。[首次准备](../Tests/Regression/blind.md) · [整词与个性化评测](Association-v3.md) |
+| `python3 -B Tests/Regression/holdout.py --prepare` | [新语料、训练排重与简拼任务](../Tests/Regression/holdout.md) · [续词与简拼成绩](Association-v4.md) |
+| `python3 -B Tests/Regression/v5.py --prepare` | [四源独立语料、整段排重、同码消歧和顺序回放](../Tests/Regression/v5.md) · [本轮结果与复现](Association-v5.md) |
+| `make bench` | 逐键、有前文转换加续词、静态续词和启用内存学习的续词四组各运行 4,560 次查询，汇总分位数，不计跨进程通信和绘制耗时 |
 | `.build/release/keyboard-tool query build/pinyin.kbd kaixin jsj` | 查看分词结果与前十个候选 |
 
 单独运行 Python 回归脚本和查询工具前需要先执行 `make app`。固定样本只用于追踪回归，不能代表日常输入的总体准确率。

@@ -1,0 +1,5 @@
+source	runs	length	unique	sample	previous	training	static	replay	unreadable
+smooth	13583	7509	7461	7461	42	288	3795	3336	0
+c3	18058	8441	8397	4000	40	404	3556	0	0
+tnews	30355	15606	13725	4000	8	111	3881	0	0
+iflytek	70706	43106	39855	4000	2	59	3939	0	0

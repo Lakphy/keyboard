@@ -22,6 +22,7 @@ private struct CandidateStrip: View {
     let enter: Bool
     let lifetime: UInt64
     let anchor: UnitPoint
+    let expandsUp: Bool
     var exit: StripExit = .immediate
     let previousFocus: CGRect?
     let animatesSpacing: Bool
@@ -78,6 +79,14 @@ private struct CandidateStrip: View {
     private var content: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
+                if layout.isPrediction {
+                    Text(selection < 0 ? "联想 ⇥" : "联想")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: CandidateLayout.predictionHintWidth)
+                        .overlay(alignment: .trailing) { Rectangle().fill(rule).frame(width: pixel, height: 14) }
+                        .accessibilityLabel(selection < 0 ? "联想词，按 Tab 选择" : "联想词")
+                }
                 rows
                     // Keep the moving highlight in the same coordinate space
                     // as its text when the outer inset changes on expansion.
@@ -89,10 +98,10 @@ private struct CandidateStrip: View {
                 } else if !layout.expanded && layout.more {
                     Color.clear.frame(width: 1)
                     Button { action(.toggleExpansion) } label: {
-                        Image(systemName: anchor.y == 1 ? "chevron.up" : "chevron.down")
+                        Image(systemName: expandsUp ? "chevron.up" : "chevron.down")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.primary.opacity(contrast == .increased ? 0.8 : 0.54))
-                            .offset(x: -0.5, y: hoveringChevron && moving ? (anchor.y == 1 ? -1.25 : 1.25) : 0)
+                            .offset(x: -0.5, y: hoveringChevron && moving ? (expandsUp ? -1.25 : 1.25) : 0)
                             .frame(width: 27, height: 26)
                             .background {
                                 Circle().fill(.primary.opacity(hoveringChevron ? 0.13 : 0.055)).padding(2)
@@ -227,14 +236,17 @@ private struct CandidateStrip: View {
     }
 
     private func label(_ cell: CandidateLayout.Cell, active: Bool, light: Bool) -> some View {
+        let passive = layout.isPrediction && selection < 0
         let number = cell.number
         return HStack(spacing: 5) {
-            Text("\(number)")
-                .font(.system(size: 8, weight: light ? .medium : .regular))
-                .foregroundStyle(light ? Color.white : .secondary)
-                .opacity(active ? 1 : 0)
-                .frame(width: 6)
-                .offset(x: light ? 0 : 0.5)
+            if !passive {
+                Text("\(number)")
+                    .font(.system(size: 8, weight: light ? .medium : .regular))
+                    .foregroundStyle(light ? Color.white : .secondary)
+                    .opacity(active ? 1 : 0)
+                    .frame(width: 6)
+                    .offset(x: light ? 0 : 0.5)
+            }
             Text(verbatim: cell.text)
                 .font(.system(size: 16, weight: .regular))
                 .lineLimit(1).truncationMode(.middle)
@@ -250,7 +262,7 @@ private struct CandidateStrip: View {
         }
         .geometryGroup()
         .padding(.leading, 3).padding(.trailing, 4)
-        .frame(width: max(1, cell.width - 4), height: 24, alignment: .leading)
+        .frame(width: max(1, cell.width - 4), height: 24, alignment: passive ? .center : .leading)
         .frame(width: cell.width, height: CandidateLayout.height)
     }
 
@@ -270,15 +282,38 @@ private struct CandidateStrip: View {
         .buttonStyle(.plain)
         .onHover { inside in hovered = inside ? index : nil }
         .help(cell.detail.map { cell.text + "  " + $0 } ?? cell.text)
-        .accessibilityLabel(active ? "\(number)，\(cell.text)" : cell.text)
+        .accessibilityLabel(active && selection >= 0 ? "\(number)，\(cell.text)" : cell.text)
         .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }
 
+/// The departing surface is purely visual. Its old buttons never receive a
+/// click, key, scroll or accessibility action during a change of sides.
+@MainActor private final class DepartingPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    init(host: NSView, frame: CGRect, level: NSWindow.Level, behavior: NSWindow.CollectionBehavior) {
+        super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        ignoresMouseEvents = true
+        animationBehavior = .none
+        collectionBehavior = behavior
+        self.level = level
+        contentView = host
+        setAccessibilityElement(false)
+        setAccessibilityChildren([])
+    }
+}
+
 @MainActor final class CandidatePanel: NSPanel {
-    private var revision: UInt64 = 0
+    private(set) var revision: UInt64 = 0
     private var action: (InputKey) -> Void = { _ in }
-    private let host = NSHostingView<CandidateStrip?>(rootView: nil)
+    private var host = NSHostingView<CandidateStrip?>(rootView: nil)
     private var layout: CandidateLayout?
     // Keep the keyboard's hit map synchronous but present at most one snapshot
     // per main queue turn. A commit before that turn invalidates the snapshot.
@@ -286,18 +321,26 @@ private struct CandidateStrip: View {
         let frame: NSRect
         let level: Int
         let anchor: UnitPoint
-        let selection: Int
+        let expandsUp: Bool
+        let caret: CGRect
+        let visible: CGRect
+        var selection: Int
         let row: Int
         let first: Int
         let revision: UInt64
         let layout: CandidateLayout
-        let change: StripUpdate
+        var change: StripUpdate
     }
     private var pending: Presentation?
     private var scheduled = false
     private var requestedStructures = false
     private var last: Presentation?
     private var motion: CandidateMotion?
+    private var sideChange: CandidateSideChange?
+    private var departing: DepartingPanel?
+    private var initialMousePolicy: Bool?
+    var transitionFrame: CGRect? { departing?.frame }
+    var expandsUp: Bool { last?.expandsUp == true }
     private var clock: CADisplayLink?
     private var outgoing: ClosingGrid?
     private var lifetime: UInt64 = 0
@@ -332,7 +375,7 @@ private struct CandidateStrip: View {
 
     override func sendEvent(_ event: NSEvent) {
         guard event.type == .scrollWheel else { super.sendEvent(event); return }
-        guard owner != nil, revision == last?.revision else { return }
+        guard owner != nil, revision == last?.revision, layout?.isPrediction != true else { return }
         if event.phase == .began { scrolled = 0 }
         guard event.momentumPhase.isEmpty else { return }
         scrolled += event.scrollingDeltaY
@@ -403,13 +446,7 @@ private struct CandidateStrip: View {
         owner = nil
     }
 
-    func show(for source: AnyObject, session: Composition, at caret: NSRect, clientLevel: Int,
-              limit: Int, catalog: CharacterCatalog?, deferPresentation: Bool = false,
-              change: StripUpdate = .interaction, action: @escaping (InputKey) -> Void) {
-        guard session.expanded || !session.candidates.isEmpty else { dismiss(for: source); return }
-        let screen = NSScreen.screens.first { $0.frame.contains(caret.origin) } ?? NSScreen.main
-        guard let visible = screen?.visibleFrame.insetBy(dx: 5, dy: 5) else { return }
-        let nextLevel = max(NSWindow.Level.floating.rawValue, clientLevel + 1)
+    private func prepare(for source: AnyObject, change: StripUpdate) {
         if isDismissing || source !== owner {
             if owner !== source {
                 lifetime &+= 1
@@ -420,7 +457,52 @@ private struct CandidateStrip: View {
             last = nil
             scrolled = 0
         }
-        if source !== owner || layout?.revision != session.revision || layout?.isWordCompletion != session.isWordCompletion
+    }
+
+    // Read the actual presented row, never a pending snapshot. Idle keys
+    // must go to the editor if another IMK controller owns the panel.
+    func predictions(for source: AnyObject) -> (cells: [CandidateLayout.Cell], selection: Int?)? {
+        guard source === owner, isVisible, let last, last.revision == revision,
+              last.layout.isPrediction, let cells = last.layout.rows.first?.cells, !cells.isEmpty else { return nil }
+        return (cells, last.selection < 0 ? nil : last.selection)
+    }
+
+    func dismissPredictions() {
+        guard let owner, layout?.isPrediction == true else { return }
+        dismiss(for: owner)
+    }
+
+    func showPredictions(for source: AnyObject, words: [String], at caret: NSRect,
+                         clientLevel: Int, limit: Int, action: @escaping (InputKey) -> Void) {
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(caret.origin) }) else { return }
+        let visible = screen.visibleFrame.insetBy(dx: 5, dy: 5)
+        let suggestions = CandidateLayout(predictions: words, available: visible.width, limit: limit)
+        guard suggestions.rows.first?.cells.isEmpty == false else { return }
+        prepare(for: source, change: .spelling)
+        owner = source
+        revision &+= 1
+        layout = suggestions
+        first = 0
+        queue(at: caret, visible: visible, clientLevel: clientLevel, row: 0, selection: -1,
+              deferPresentation: false, change: .spelling, action: action)
+    }
+
+    func highlightPrediction(for source: AnyObject, at index: Int) {
+        guard predictions(for: source)?.cells.indices.contains(index) == true, var update = last else { return }
+        update.selection = index
+        update.change = .interaction
+        pending = update
+        present()
+    }
+
+    func show(for source: AnyObject, session: Composition, at caret: NSRect, clientLevel: Int,
+              limit: Int, catalog: CharacterCatalog?, deferPresentation: Bool = false,
+              change: StripUpdate = .interaction, action: @escaping (InputKey) -> Void) {
+        guard session.expanded || !session.candidates.isEmpty else { dismiss(for: source); return }
+        let screen = NSScreen.screens.first { $0.frame.contains(caret.origin) } ?? NSScreen.main
+        guard let visible = screen?.visibleFrame.insetBy(dx: 5, dy: 5) else { return }
+        prepare(for: source, change: change)
+        if source !== owner || layout?.isPrediction == true || layout?.revision != session.revision || layout?.isWordCompletion != session.isWordCompletion
             || (layout?.size.width ?? 0) > visible.width {
             if session.expanded, !session.isWordCompletion, !requestedStructures, let catalog {
                 requestedStructures = true
@@ -431,15 +513,23 @@ private struct CandidateStrip: View {
             layout = CandidateLayout(session: session, available: visible.width, limit: limit, catalog: catalog)
             first = 0
         }
+        queue(at: caret, visible: visible, clientLevel: clientLevel, row: session.rowIndex, selection: session.selection,
+              deferPresentation: deferPresentation, change: change, action: action)
+    }
+
+    private func queue(at caret: NSRect, visible: NSRect, clientLevel: Int, row: Int, selection: Int,
+                       deferPresentation: Bool, change: StripUpdate, action: @escaping (InputKey) -> Void) {
         guard let layout else { return }
         self.action = action
-        let row = session.rowIndex
+        let nextLevel = max(NSWindow.Level.floating.rawValue, clientLevel + 1)
         first = max(0, min(first, row))
         if row >= first + 5 { first = row - 4 }
         let next = CandidatePosition.frame(size: layout.size, caret: caret, visible: visible)
         let anchor = UnitPoint(x: min(1, max(0, (caret.minX - next.minX) / max(1, next.width))),
                                y: next.minY >= caret.maxY ? 1 : 0)
-        pending = Presentation(frame: next, level: nextLevel, anchor: anchor, selection: session.selection,
+        let expandsUp = CandidatePosition.above(height: layout.expansionHeight, caret: caret, visible: visible)
+        pending = Presentation(frame: next, level: nextLevel, anchor: anchor, expandsUp: expandsUp,
+                               caret: caret, visible: visible, selection: selection,
                                row: row, first: first, revision: revision, layout: layout,
                                change: change)
         if !deferPresentation { present(); return }
@@ -459,13 +549,24 @@ private struct CandidateStrip: View {
         let toggled = last.map { $0.layout.expanded != update.layout.expanded } ?? false
         // The opening surface can continue while typing or switching tabs.
         // A closing surface holds old rows, so discard it on a new spelling.
-        let continues = motion?.target == next && !toggled && (update.layout.expanded || last?.revision == revision)
-        if !continues {
+        let samePosition = last?.caret == update.caret && last?.visible == update.visible
+        let continues = (sideChange?.destination ?? motion?.target) == next && samePosition && !toggled
+            && (update.layout.expanded || last?.revision == revision)
+        if continues, sideChange?.opening == true, last?.revision != revision {
+            // A different spelling or category must never leave stale words
+            // visible below. Let the existing upper resize finish in place.
+            discardDepartingPanel()
+        } else if !continues {
+            let interrupted = sideChange
             stopMotion()
-            if toggled, update.change == .interaction, isVisible, allowsMotion,
-               let previous = last, let resize = CandidateMotion(from: frame, to: next, now: CACurrentMediaTime()) {
-                motion = resize
-                if !update.layout.expanded {
+            if toggled, samePosition, update.change == .interaction, isVisible, allowsMotion,
+               let previous = last, !previous.layout.isPrediction {
+                if previous.anchor.y != update.anchor.y {
+                    changeSides(from: previous, to: update, interrupted: interrupted)
+                } else {
+                    motion = CandidateMotion(from: frame, to: next, now: CACurrentMediaTime())
+                }
+                if motion != nil && sideChange == nil && !update.layout.expanded {
                     // Only below-row art survives closing. The new strip owns
                     // all actions, including immediate numeric selections.
                     outgoing = ClosingGrid(layout: previous.layout, first: previous.first)
@@ -473,17 +574,17 @@ private struct CandidateStrip: View {
             }
         }
         if last?.revision != revision || last?.selection != update.selection || last?.first != update.first
-            || last?.anchor != update.anchor {
+            || last?.anchor != update.anchor || last?.expandsUp != update.expandsUp {
             // Only morph the very same candidates. Group labels, readings
             // and the new frequency row must never cross-fade into each other.
-            let spacing = update.change == .interaction && motion != nil && last?.layout.category == .frequency
+            let spacing = update.change == .interaction && motion != nil && sideChange == nil && last?.layout.category == .frequency
                 && update.layout.category == .frequency && last?.first == 0
             render(update, animating: spacing)
         }
         last = update
         if let motion {
             if clock == nil {
-                applyFrame(motion.initialFrame)
+                applyMotionFrame(motion.initialFrame)
                 let link = displayLink(target: self, selector: #selector(advance(_:)))
                 clock = link
                 link.add(to: .main, forMode: .common)
@@ -513,8 +614,46 @@ private struct CandidateStrip: View {
                 self.action(.highlight(index))
             } else { self.action(key) }
         }, enabled: animationsEnabled, change: update.change, enter: animationsEnabled && enter,
-           lifetime: lifetime, anchor: update.anchor, previousFocus: previousFocus,
+           lifetime: lifetime, anchor: update.anchor, expandsUp: update.expandsUp, previousFocus: previousFocus,
            animatesSpacing: animating, outgoing: outgoing)
+    }
+
+    private func changeSides(from old: Presentation, to new: Presentation, interrupted: CandidateSideChange?) {
+        let opening = new.layout.expanded
+        guard let change = CandidateSideChange(strip: opening ? old.frame : new.frame,
+                                               grid: opening ? new.frame : old.frame, caret: new.caret,
+                                               opening: opening, opacity: alphaValue, previous: interrupted),
+              let resize = change.resize(now: CACurrentMediaTime()) else { return }
+        motion = resize
+        sideChange = change
+        initialMousePolicy = ignoresMouseEvents
+        // Move the rendered content instead of creating a second SwiftUI grid.
+        // The old actions are invalidated by the new presentation revision.
+        let previous = host
+        host = NSHostingView(rootView: nil)
+        host.sizingOptions = []
+        contentView = host
+        enter = false
+        departing = DepartingPanel(host: previous, frame: frame, level: level, behavior: collectionBehavior)
+    }
+
+    private func applyMotionFrame(_ next: CGRect) {
+        sideChange?.upper = next
+        guard let change = sideChange, let departing else { applyFrame(next); return }
+        let liveWeight = change.opening ? change.upperWeight : 1 - change.upperWeight
+        let oldFrame = change.opening ? change.lower : change.upper
+        if liveWeight < 1 {
+            departing.alphaValue = change.opacity * (1 - liveWeight)
+            departing.setFrame(oldFrame, display: false)
+            if !departing.isVisible { departing.orderFrontRegardless() }
+        } else {
+            discardDepartingPanel()
+        }
+        // Only the destination owns the hit map. Never block the editor
+        // behind an invisible strip while the upper surface folds away.
+        ignoresMouseEvents = initialMousePolicy == true || liveWeight < 0.5
+        alphaValue = change.opacity * liveWeight
+        applyFrame(change.opening ? change.upper : change.lower)
     }
 
     private func applyFrame(_ next: CGRect) {
@@ -524,9 +663,21 @@ private struct CandidateStrip: View {
         if resize { invalidateShadow() }
     }
 
+    private func discardDepartingPanel() {
+        guard let sideChange, let departing else { return }
+        departing.orderOut(nil)
+        departing.contentView = nil
+        self.departing = nil
+        alphaValue = sideChange.opacity
+        if let initialMousePolicy { ignoresMouseEvents = initialMousePolicy }
+    }
+
     private func stopMotion() {
         clock?.invalidate()
         clock = nil
+        discardDepartingPanel()
+        initialMousePolicy = nil
+        sideChange = nil
         motion = nil
         outgoing = nil
     }
@@ -536,7 +687,7 @@ private struct CandidateStrip: View {
         guard var motion, let last, owner != nil, isVisible else { stopMotion(); return }
         let next = allowsMotion ? motion.advance(to: link.targetTimestamp) : motion.target
         self.motion = motion
-        applyFrame(next)
+        applyMotionFrame(next)
         guard link === clock else { return }
         if next == motion.target {
             let needsCleanup = outgoing != nil

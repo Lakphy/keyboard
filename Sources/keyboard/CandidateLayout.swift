@@ -20,8 +20,12 @@ struct CandidateLayout {
     let rows: [Row]
     let size: CGSize
     let expanded: Bool
+    // A compact English row can expand into fewer than five rows. Predict
+    // the direction of its button with the same packing rules as the grid.
+    let expansionHeight: CGFloat
     let isWordCompletion: Bool
-    var showsCategories: Bool { !isWordCompletion }
+    let isPrediction: Bool
+    var showsCategories: Bool { !isWordCompletion && !isPrediction }
     let more: Bool
     let grouped: Bool
     let category: CandidateCategory
@@ -29,6 +33,7 @@ struct CandidateLayout {
     var showsReadings: Bool { category == .structure }
     static let height: CGFloat = 28
     static let width: CGFloat = 397
+    static let predictionHintWidth: CGFloat = 58
     // The colored aperture is already inset from its hit target. Align its
     // visible edge with the scrollbar and category track, not the row bounds.
     static let focusInset: CGFloat = 2
@@ -69,14 +74,49 @@ struct CandidateLayout {
         return max(41, ceil(CGFloat(count) * ideographAdvance) + 24)
     }
 
+    // The prediction row never has an overflow page. Its visible cells are
+    // the entire set that can be selected with Tab followed by a number.
+    init(predictions: [String], available: CGFloat, limit: Int) {
+        expanded = false
+        expansionHeight = Self.height
+        isWordCompletion = false
+        isPrediction = true
+        category = .frequency
+        grouped = false
+        more = false
+        revision = 0
+        var width = Self.predictionHintWidth
+        var items: [Cell] = []
+        for (index, word) in predictions.prefix(min(9, limit)).enumerated() {
+            let size = Self.naturalWidth(word)
+            guard width + size <= min(available, Self.width) else { break }
+            items.append(Cell(id: index, text: word, width: size, number: index + 1))
+            width += size
+        }
+        rows = [Row(id: 0, cells: items, group: nil)]
+        size = CGSize(width: width, height: Self.height)
+    }
+
     init(session: Composition, available: CGFloat, limit: Int, catalog: CharacterCatalog?) {
         let options = session.candidates
         let width = min(max(1, available), Self.width)
         expanded = session.expanded
         isWordCompletion = session.isWordCompletion
+        isPrediction = false
         category = session.category
         grouped = expanded && [.strokes, .radical].contains(category)
         revision = session.revision
+        let slotCount = 6
+        let reading = category == .structure
+        let reserved: CGFloat = grouped ? 28 : 0
+        let usable = max(1, width - Self.gridInset - Self.scrollWidth - reserved)
+        let slotWidth = max(1, reading ? floor(usable / 2) / 3 : floor(usable / CGFloat(slotCount)))
+        func slots(_ measured: CGFloat) -> Int {
+            reading ? 3 : min(slotCount, max(1, Int(ceil(measured / slotWidth))))
+        }
+        func wordHeight(_ count: Int) -> CGFloat {
+            CGFloat(min(5, max(1, count))) * Self.height + 2 * Self.gridInset
+        }
         if !expanded {
             let capacity = max(1, width - 27)
             let visibleLimit = min(9, limit)
@@ -93,13 +133,25 @@ struct CandidateLayout {
             rows = [Row(id: 0, cells: items, group: nil)]
             session.pageSize = max(1, items.count)
             size = CGSize(width: more ? width : min(width, taken), height: Self.height)
+            if isWordCompletion && more {
+                var count = 1, occupied = 0, words = 0
+                for (index, option) in options.enumerated() {
+                    let span = slots(index < items.count ? items[index].width : Self.naturalWidth(option.text))
+                    if occupied + span > slotCount || words >= limit {
+                        count += 1
+                        if count == 5 { break }
+                        occupied = 0
+                        words = 0
+                    }
+                    occupied += span
+                    words += 1
+                }
+                expansionHeight = wordHeight(count)
+            } else {
+                expansionHeight = Self.expandedHeight
+            }
             return
         }
-        let slotCount = 6
-        let reading = category == .structure
-        let reserved: CGFloat = grouped ? 28 : 0
-        let usable = max(1, width - Self.gridInset - Self.scrollWidth - reserved)
-        let slotWidth = max(1, reading ? floor(usable / 2) / 3 : floor(usable / CGFloat(slotCount)))
         var columns: [Int] = []
         var result: [Row] = []
         var ranges: [Range<Int>] = []
@@ -121,7 +173,7 @@ struct CandidateLayout {
         for (index, option) in options.enumerated() {
             let group = grouped ? catalog?.displayGroupLabel(for: option.text, category: category) : nil
             let measured = reading ? 0 : Self.naturalWidth(option.text)
-            let span = reading ? 3 : min(slotCount, max(1, Int(ceil(measured / slotWidth))))
+            let span = slots(measured)
             let offset = CGFloat(used) * slotWidth
             if used + span > slotCount || cells.count >= limit || previousGroup != group ||
                 (grouped && offset + measured > usable) { flush() }
@@ -139,24 +191,29 @@ struct CandidateLayout {
         rows = result
         more = result.count > 5
         // Switching tabs should never move the footer under the pointer.
-        let wordHeight = CGFloat(min(5, max(1, result.count))) * Self.height + 2 * Self.gridInset
-        size = CGSize(width: width, height: isWordCompletion ? wordHeight : Self.expandedHeight)
+        expansionHeight = isWordCompletion ? wordHeight(result.count) : Self.expandedHeight
+        size = CGSize(width: width, height: expansionHeight)
     }
 }
 
 struct CandidatePosition {
+    static let gap: CGFloat = 6
+
+    // Prefer the space below for the surface being presented, even when
+    // expanding later will require using the other side of the line.
+    static func above(height: CGFloat, caret: NSRect, visible: NSRect) -> Bool {
+        let below = caret.minY - gap - visible.minY
+        let above = visible.maxY - caret.maxY - gap
+        return below < height && above > below
+    }
+
     static func frame(size: CGSize, caret: NSRect, visible: NSRect) -> NSRect {
         let width = min(size.width, visible.width)
         let height = min(size.height, visible.height)
         let x = min(max(visible.minX, caret.minX - 16), visible.maxX - width)
-        // Resolve both states against the full grid, even for a short strip.
-        // Otherwise a strip that fits below can jump across the caret on ↓.
-        let gap: CGFloat = 6
-        let below = caret.minY - gap - visible.minY
-        let above = visible.maxY - caret.maxY - gap
-        let opensUp = below < CandidateLayout.expandedHeight && above > below
-        let y = opensUp ? caret.maxY + gap : caret.minY - gap - height
+        let opensUp = above(height: height, caret: caret, visible: visible)
+        let y = opensUp ? (caret.maxY + gap).rounded(.up) : (caret.minY - gap - height).rounded(.down)
         let clamped = min(max(visible.minY, y), visible.maxY - height)
-        return NSRect(x: x.rounded(.down), y: clamped.rounded(.down), width: width, height: height)
+        return NSRect(x: max(visible.minX, x.rounded(.down)), y: clamped, width: width, height: height)
     }
 }

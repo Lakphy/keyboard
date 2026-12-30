@@ -46,13 +46,14 @@ struct Audit {
 }
 
 let pinyin = try PinyinEngine(lexicon: Lexicon(url: URL(filePath: "build/pinyin.kbd")))
+pinyin.languageModel = try AssociationModel(url: URL(filePath: "build/contexts.kbl"))
 let strokeFile = URL(filePath: "Data/strokes.tsv")
 let strokes = try StrokeIndex(url: strokeFile)
 pinyin.strokes = strokes
 let vocabulary = try String(contentsOfFile: "Data/english.txt", encoding: .utf8)
 let english = EnglishEngine(vocabulary: vocabulary)
 english.dictionary = try? EnglishDictionary(contentsOf: URL(filePath: "/usr/share/dict/words"))
-let lines = try String(contentsOfFile: "Data/pinyin.tsv", encoding: .utf8).split(separator: "\n")
+let lines = try String(contentsOfFile: "build/dictionary.tsv", encoding: .utf8).split(separator: "\n")
 var complete = Audit(protected: 9), initials = Audit(protected: 3)
 var mixed = Audit(protected: 3), prefixes = Audit(protected: 3)
 var alternateSpellings = Set<String>()

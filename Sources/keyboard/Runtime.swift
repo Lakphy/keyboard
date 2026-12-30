@@ -1,4 +1,6 @@
 import AppKit
+import KeyboardDiagnostics
+import OSLog
 import SwiftUI
 import KeyboardPinyin
 import KeyboardEnglish
@@ -7,20 +9,33 @@ import KeyboardPreferences
 @MainActor final class Runtime {
     static var shared: Runtime!
     let preferences: PreferenceStore
+    let diagnostics: UsageRecorder
+    private let diagnosticsAllowed: Bool
+    static let log = Logger(subsystem: "org.lakphy.inputmethod.keyboard", category: "runtime")
     let panel = CandidatePanel()
     let engine: PinyinEngine
     let english: EnglishEngine
     let learning: LearningStore
+    private let continuationFile: URL
+    private(set) var learningRevision: UInt64 = 0
     private var settings: NSWindow?
     private var rebuild: Task<Void, Never>?
     private var lastPhrases: [UserPhrase] = []
 
-    init(lexicon: Lexicon, testMode: Bool = false, englishVocabulary: URL? = nil) {
-        let directory = testMode ? URL.temporaryDirectory.appending(path: UUID().uuidString)
+    init(lexicon: Lexicon, testMode: Bool = false, englishVocabulary: URL? = nil, testDirectory: URL? = nil,
+         diagnosticsAllowed: Bool = true) {
+        let directory = testMode ? (testDirectory ?? URL.temporaryDirectory.appending(path: UUID().uuidString))
             : URL.applicationSupportDirectory.appending(path: "keyboard", directoryHint: .isDirectory)
+        self.diagnosticsAllowed = diagnosticsAllowed && (!testMode || testDirectory != nil)
+        let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
+        diagnostics = UsageRecorder(directory: directory, build: build)
         preferences = PreferenceStore(directory: directory)
         learning = LearningStore(url: directory.appending(path: "learned.json"))
+        continuationFile = directory.appending(path: "continuations.json")
         engine = PinyinEngine(lexicon: lexicon, learning: learning)
+        if let model = Bundle.main.url(forResource: "contexts", withExtension: "kbl") {
+            engine.languageModel = try? AssociationModel(url: model)
+        }
         let vocabulary = englishVocabulary ?? Bundle.main.url(forResource: "english", withExtension: "txt")
         english = EnglishEngine(vocabulary: vocabulary.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
             ?? "hello help world keyboard Swift SwiftUI Apple GitHub")
@@ -29,6 +44,7 @@ import KeyboardPreferences
                 let words = await Task.detached(priority: .utility) {
                     try? EnglishDictionary(contentsOf: URL(filePath: "/usr/share/dict/words"))
                 }.value
+                if words == nil { Self.log.info("System English dictionary unavailable, using built-in completions") }
                 self?.english.dictionary = words
             }
         }
@@ -36,23 +52,88 @@ import KeyboardPreferences
             // Keep startup and first key handling independent of optional metadata.
             Task { [weak self] in
                 let catalog = await Task.detached(priority: .utility) { try? CharacterCatalog(url: url) }.value
+                if catalog == nil { Self.log.error("Character metadata failed to load") }
                 self?.engine.catalog = catalog
             }
         }
         if let url = Bundle.main.url(forResource: "strokes", withExtension: "tsv") {
             Task { [weak self] in
                 let index = await Task.detached(priority: .utility) { try? StrokeIndex(url: url) }.value
+                if index == nil { Self.log.error("Stroke index failed to load") }
                 self?.engine.strokes = index
             }
         }
         panel.animationsEnabled = !testMode
         preferences.onChange = { [weak self] in self?.reload() }
-        preferences.clearLearning = { [weak self] in self?.learning.clear() }
+        preferences.clearLearning = { [weak self] in self?.clearLearning() }
         reload()
+        if self.diagnosticsAllowed { configureDiagnostics() }
+    }
+
+    private func configureDiagnostics() {
+        diagnostics.onFailure = { [weak preferences] in preferences?.reportDiagnosticsError($0) }
+        preferences.loadDiagnostics = { [diagnostics] in
+            let report = try await diagnostics.report()
+            return try await Task.detached(priority: .utility) {
+                DiagnosticsReport(summary: report.summary, json: try report.json(), metrics: [
+                    .init(label: "完整选词", value: String(report.count(.selection))),
+                    .init(label: "首字母首选占比", value: report.firstInitials),
+                    .init(label: "续词采用率", value: report.adoption)
+                ])
+            }.value
+        }
+        preferences.clearDiagnostics = { [diagnostics] in try await diagnostics.clear() }
+        preferences.loadChoices = { [diagnostics] in try await diagnostics.choices().map(\.description) }
+        preferences.clearChoices = { [diagnostics] in try await diagnostics.clear(onlyChoices: true) }
+
+        diagnostics.record(.launch)
+        guard let model = engine.languageModel else {
+            diagnostics.record(.missingModel)
+            Self.log.error("Association model unavailable")
+            return
+        }
+        let availability: [(Bool, UsageEvent)] = [(model.hasInitials, .missingInitials), (model.hasTopics, .missingTopics),
+                                                  (model.hasWordLinks, .missingLinks), (model.hasContinuations, .missingContinuations)]
+        for (loaded, event) in availability where !loaded {
+            diagnostics.record(event)
+            Self.log.error("Missing model resource: \(event.rawValue, privacy: .public)")
+        }
+    }
+
+    func flushLearning() {
+        learning.flush()
+        engine.continuationMemory?.flush()
+    }
+
+    private func clearLearning() {
+        learningRevision &+= 1
+        panel.dismissPredictions()
+        learning.clear()
+        if let memory = engine.continuationMemory {
+            memory.clear()
+        } else if let attrs = try? FileManager.default.attributesOfItem(atPath: continuationFile.path),
+                  attrs[.type] as? FileAttributeType == .typeRegular {
+            // An explicit deletion while disabled must not deserialize the file.
+            do { try FileManager.default.removeItem(at: continuationFile) }
+            catch { Self.log.error("Failed to remove continuation memory") }
+        }
     }
 
     private func reload() {
-        engine.learningEnabled = preferences.learningEnabled
+        engine.correctionEnabled = preferences.correctionEnabled
+        if diagnosticsAllowed {
+            diagnostics.configure(enabled: preferences.diagnosticsEnabled, captureChoices: preferences.captureChoices)
+        }
+        if !preferences.showPredictions { panel.dismissPredictions() }
+        if engine.learningEnabled != preferences.learningEnabled {
+            learningRevision &+= 1
+            panel.dismissPredictions()
+            // Drain previously confirmed pairs before detaching the writer.
+            // While disabled no continuation file is opened or consulted.
+            engine.continuationMemory?.flush()
+            engine.continuationMemory = preferences.learningEnabled ? ContinuationMemory(url: continuationFile) : nil
+            engine.learningEnabled = preferences.learningEnabled
+        }
         let phrases = preferences.phrases
         guard phrases != lastPhrases else { return }
         lastPhrases = phrases

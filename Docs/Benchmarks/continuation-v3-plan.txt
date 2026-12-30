@@ -1,0 +1,5 @@
+Registration prior to seeing the independent tasks or scores.
+Baseline: build/research/base/SHA256SUMS. All language training input frozen to Tools/Language/corpus.py. No test corpus additions to dictionary.
+Measure exact whole next word with >=2 Hanzi primary @9, report @1, @5, @9; evaluate unseen suffix, natural tokens incl single char separately. No semantic alternatives.
+Compare previous release snapshot, new static, new + ordered incremental replay. Personalization uses same-context within stream only; strictly record after scoring. Never inspect or modify target-specific ranks during development.
+Use old public regressions and LCCC for development only. All independent metrics will be computed after binary and models are frozen. Include regressions, overhead and unmatched cases. Only rerun blind for invalid measurements or software failures, with disclosure.

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 import KeyboardCore
 
@@ -27,6 +28,9 @@ import KeyboardCore
         setMarkedText(text, selectedRange: range, replacementRange: insertion)
     }
     func insert(_ text: String) { insertText(text, replacementRange: insertion) }
+    var selection: NSRange { selectedRange() }
+    var markedSelection: NSRange { markedRange() }
+    var secureInput: Bool { IsSecureEventInputEnabled() }
     var clientLevel: Int { window?.level.rawValue ?? 0 }
     var followsDigit: Bool? {
         let offset = selectedRange().location

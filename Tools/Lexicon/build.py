@@ -4,11 +4,14 @@
 import hashlib
 import json
 import re
+import sys
 import unicodedata
 from pathlib import Path
+from typing import Optional
 from urllib.request import urlopen
 
 import collocations
+import domains
 
 HERE = Path(__file__).resolve().parent
 OUTPUT = HERE.parents[1] / "Data" / "pinyin.tsv"
@@ -23,9 +26,12 @@ JIEBA = (
 )
 
 
-def download(path: str, checksum: str) -> str:
-    with urlopen("https://raw.githubusercontent.com/" + path, timeout=90) as response:
-        data = response.read()
+def download(path: str, checksum: str, directory: Optional[Path] = None) -> str:
+    if directory is None:
+        with urlopen("https://raw.githubusercontent.com/" + path, timeout=90) as response:
+            data = response.read()
+    else:
+        data = (directory / Path(path).name).read_bytes()
     if hashlib.sha256(data).hexdigest() != checksum:
         raise ValueError(f"Checksum mismatch for {path}")
     return data.decode("utf-8")
@@ -36,11 +42,14 @@ def normalize(reading: str) -> str:
     return "".join(c for c in text if not unicodedata.combining(c))
 
 
-def build() -> dict[tuple[str, str], int]:
+def build(directory: Optional[Path] = None) -> dict[tuple[str, str], int]:
+    def source(path: str, checksum: str) -> str:
+        return download(path, checksum, directory)
+
     entries = {}
     # Rime's weights come from an input method. Prefer these to segmentation
     # counts and keep the distinct readings of polyphonic characters.
-    body = download(*RIME).split("\n...\n", 1)[1]
+    body = source(*RIME).split("\n...\n", 1)[1]
     for row in body.strip().splitlines():
         word, code, weight = row.split("\t")
         if code in RESERVED:
@@ -52,7 +61,7 @@ def build() -> dict[tuple[str, str], int]:
     # pinyin-pro-data's complete.json contains Jieba counts scaled by 1e-12.
     # Skip rare names and numerical fragments. Cap supplemental weights so
     # outliers in the source corpus don't displace everyday IME candidates.
-    for word, (reading, rate, tag) in json.loads(download(*JIEBA)).items():
+    for word, (reading, rate, tag) in json.loads(source(*JIEBA)).items():
         count = round(rate * 10**12)
         if count < 4 and tag in {"nr", "nrt", "nrfg", "m", "mq"}:
             continue
@@ -78,6 +87,7 @@ def build() -> dict[tuple[str, str], int]:
             entries[code, word] = max(entries.get((code, word), 0), int(weight))
 
     collocations.merge(entries)
+    domains.merge(entries, source)
 
     for (code, word), weight in list(entries.items()):
         if word.isascii() and code == word.lower() and code.isalpha() and 0 < weight <= 65535:
@@ -97,7 +107,9 @@ def build() -> dict[tuple[str, str], int]:
 
 
 def main() -> None:
-    entries = build()
+    if len(sys.argv) > 2:
+        raise SystemExit("Usage: python3 Tools/Lexicon/build.py [local-source-directory]")
+    entries = build(Path(sys.argv[1]) if len(sys.argv) == 2 else None)
     rows = sorted(entries.items(), key=lambda row: (-row[1], row[0]))
     notice = "# Modified for keyboard from Rime pinyin-simp (Apache-2.0) and other sources. See THIRD_PARTY_NOTICES.md.\n"
     text = notice + "".join(f"{code}\t{word}\t{weight}\n" for (code, word), weight in rows)

@@ -1,0 +1,628 @@
+import AppKit
+import KeyboardCore
+import KeyboardDiagnostics
+import KeyboardPinyin
+import Testing
+@testable import keyboard
+
+struct PredictionActionTests {
+    @Test func passiveRowLeavesOrdinaryEditorKeysAlone() {
+        func action(_ key: InputKey, selected: Int? = nil) -> PredictionAction? {
+            PredictionAction.resolve(key, selection: selected, count: 3)
+        }
+        let keys: [InputKey] = [.enter, .space, .backspace, .deleteForward, .character("1"),
+                               .character("."), .move(1), .move(-1), .toggleExpansion, .page(-1),
+                               .previousTone, .character("a"), .character("A")]
+        for key in keys { #expect(action(key) == nil) }
+        #expect(action(.cancel) == .dismiss)
+        #expect(action(.cycleTone) == .highlight(0))
+        #expect(action(.select(2)) == .commit(2))
+        #expect(action(.select(3)) == nil)
+        #expect(action(.cycleTone, selected: 2) == .highlight(0))
+        #expect(action(.move(1), selected: 0) == .highlight(1))
+        #expect(action(.enter, selected: 1) == .commit(1))
+        #expect(action(.space, selected: 2) == .commit(2))
+        #expect(action(.character("2"), selected: 0) == .commit(1))
+        #expect(action(.character("4"), selected: 0) == nil)
+        #expect(action(.character("n"), selected: 0) == nil)
+        #expect(PredictionAction.resolve(.cycleTone, selection: nil, count: 0) == nil)
+    }
+}
+
+// Supplies selection coordinates only. There is no surrounding-text API.
+@MainActor private final class PredictionClient: TextClient {
+    var selection = NSRange(location: 0, length: 0)
+    var markedSelection = insertion
+    var secureInput = false
+    var rejectInsert = false
+    var caretRect = NSRect.zero
+    let clientLevel = 0
+    let followsDigit: Bool? = nil
+    private(set) var inserted = ""
+    func mark(_ text: NSAttributedString, caret: Int) {
+        let offset = markedSelection.location == NSNotFound ? selection.location : markedSelection.location
+        markedSelection = text.length == 0 ? insertion : NSRange(location: offset, length: text.length)
+        selection = NSRange(location: offset + caret, length: 0)
+    }
+    func insert(_ text: String) {
+        if !rejectInsert { inserted += text }
+        selection = NSRange(location: inserted.utf16.count, length: 0)
+        markedSelection = insertion
+    }
+}
+
+@Suite(.serialized)
+@MainActor struct PredictionSessionTests {
+    private let editor = PredictionClient()
+    private let runtime: Runtime
+    private let session: InputSession
+    private let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+
+    init() throws {
+        _ = NSApplication.shared
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Lexicon.build(tsv: """
+            jin tian\t今天\t950
+            jin\t今\t650
+            tian\t天\t800
+            tian\t田\t500
+            tian qi\t天气\t950
+            mi ma\t密码\t940
+            pan yan\t攀岩\t950
+            """, to: file)
+        runtime = try Runtime(lexicon: Lexicon(url: file), testMode: true, testDirectory: directory)
+        runtime.panel.alphaValue = 0.001
+        runtime.panel.ignoresMouseEvents = true
+        session = InputSession(client: editor, runtime: runtime)
+        let screen = try #require(NSScreen.main)
+        editor.caretRect = NSRect(x: screen.frame.midX, y: screen.frame.midY, width: 1, height: 20)
+    }
+
+    private func enableModel() throws {
+        let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        runtime.engine.languageModel = try AssociationModel(url: root.appending(path: "Data/Language/contexts.kbl"))
+    }
+
+    private func confirm() {
+        for c in "jintian" { session.send(.character(c)) }
+        session.send(.space)
+    }
+
+    private func offer() async throws -> [String] {
+        confirm()
+        for _ in 0..<50 {
+            if runtime.panel.predictions(for: session) != nil { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let strip = try #require(runtime.panel.predictions(for: session))
+        #expect(strip.selection == nil)
+        #expect(!session.composition.isActive)
+        #expect(strip.cells.map(\.number) == Array(1...strip.cells.count))
+        return strip.cells.map(\.text)
+    }
+
+    private func tab(_ flags: NSEvent.ModifierFlags = []) throws -> Bool {
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+            timestamp: 0, windowNumber: 0, context: nil, characters: "\t",
+            charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
+        return session.handle(key)
+    }
+
+    @Test func contextIsBoundedAndStopsAtEditingBoundaries() {
+        defer { session.hide() }
+        for _ in 0..<7 { confirm() }
+        #expect(session.composition.context == String(repeating: "今天", count: 6))
+        #expect(session.send(.character(",")))
+        #expect(session.composition.context.isEmpty)
+        for key: InputKey in [.move(-1), .backspace, .space, .enter, .character("2")] {
+            confirm()
+            #expect(!session.send(key))
+            #expect(session.composition.context.isEmpty)
+        }
+        confirm()
+        editor.selection = NSRange(location: 0, length: 1)
+        session.send(.character("j"))
+        #expect(session.composition.context.isEmpty)
+        session.send(.cancel)
+        confirm()
+        session.commitRaw()
+        #expect(session.composition.context.isEmpty)
+    }
+
+    @Test func predictionsUseExplicitFocusAndCanChainWithoutMarkingText() async throws {
+        defer { session.hide() }
+        try enableModel()
+        let words = try await offer()
+        #expect(try tab())
+        #expect(runtime.panel.predictions(for: session)?.selection == 0)
+        #expect(editor.inserted == "今天")
+        #expect(session.send(.character("1")))
+        #expect(editor.inserted == "今天" + words[0])
+        #expect(session.composition.context == editor.inserted)
+        session.hide()
+        let next = try await offer()
+        #expect(session.send(.select(0)))
+        #expect(editor.inserted == "今天" + words[0] + "今天" + next[0])
+    }
+
+    @Test func typingAndCursorMovesInvalidateOldSuggestions() async throws {
+        defer { session.hide() }
+        try enableModel()
+        confirm()
+        #expect(try !tab())
+        _ = try await offer()
+        #expect(session.send(.character("j")))
+        #expect(session.composition.context == "今天")
+        #expect(runtime.panel.predictions(for: session) == nil)
+        session.send(.cancel)
+        _ = try await offer()
+        editor.selection = NSRange(location: 0, length: 0)
+        #expect(try !tab())
+        #expect(!runtime.panel.isVisible)
+        #expect(session.composition.context.isEmpty)
+        _ = try await offer()
+        #expect(try !tab(.shift))
+        #expect(!runtime.panel.isVisible)
+    }
+
+    @Test func pendingPredictionCannotTakeOverAnotherController() async throws {
+        defer { session.hide() }
+        try enableModel()
+        confirm()
+        let otherEditor = PredictionClient()
+        let other = InputSession(client: otherEditor, runtime: runtime)
+        defer { other.hide() }
+        other.send(.character("j"))
+        try await Task.sleep(for: .milliseconds(240))
+        #expect(runtime.panel.isVisible)
+        #expect(runtime.panel.predictions(for: session) == nil)
+        #expect(other.composition.context.isEmpty)
+        #expect(try !tab())
+        #expect(runtime.panel.isVisible)
+    }
+
+    @Test func unavailableCaretAndDismissedPanelDoNotTrapTab() async throws {
+        defer { session.hide() }
+        try enableModel()
+        let rect = editor.caretRect
+        editor.caretRect = .zero
+        confirm()
+        try await Task.sleep(for: .milliseconds(240))
+        #expect(!runtime.panel.isVisible)
+        #expect(try !tab())
+        editor.caretRect = rect
+        _ = try await offer()
+        runtime.panel.dismissPredictions()
+        #expect(try !tab())
+        #expect(editor.inserted == "今天今天")
+    }
+}
+
+extension PredictionSessionTests {
+    private var continuationFile: URL { directory.appending(path: "continuations.json") }
+    private var spellingFile: URL { directory.appending(path: "learned.json") }
+
+    private func cleanup() {
+        session.hide()
+        runtime.flushLearning()
+        runtime.diagnostics.flush()
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private func type(_ code: String, into target: InputSession? = nil) {
+        for c in code { (target ?? session).send(.character(c)) }
+    }
+
+    private func learned(after context: String = "今天") -> [String] {
+        runtime.engine.continuationMemory?.predictions(after: context, baseline: [], limit: 9) ?? []
+    }
+
+    @Test func defaultOffPersistsOnlyOptedInPairsAndClearsEvenWhileDisabled() {
+        defer { cleanup() }
+        let settings = runtime.preferences
+        #expect(!settings.learningEnabled)
+        #expect(runtime.engine.continuationMemory == nil)
+        confirm()
+        runtime.flushLearning()
+        #expect(!FileManager.default.fileExists(atPath: continuationFile.path))
+        settings.learningEnabled = true
+        type("panyan")
+        session.send(.space)
+        #expect(learned().isEmpty) // previous context was typed before opting in
+        session.hide()
+        settings.showPredictions = false
+        confirm()
+        type("panyan")
+        session.send(.space)
+        #expect(learned() == ["攀岩"])
+        settings.learningEnabled = false
+        #expect(runtime.engine.continuationMemory == nil)
+        #expect(FileManager.default.fileExists(atPath: continuationFile.path))
+        #expect(runtime.engine.predictions(after: "今天", limit: 9).isEmpty)
+        settings.learningEnabled = true
+        #expect(learned() == ["攀岩"])
+        settings.learningEnabled = false
+        settings.clearLearning?()
+        #expect(!FileManager.default.fileExists(atPath: continuationFile.path))
+        #expect(!FileManager.default.fileExists(atPath: spellingFile.path))
+        settings.learningEnabled = true
+        #expect(learned().isEmpty)
+    }
+
+    @Test func adjacentNativeTextViewCommitsLearnButClearingDuringAnEditBreaksThePair() {
+        defer { cleanup() }
+        let view = TrialEditor(frame: NSRect(x: 0, y: 0, width: 560, height: 90))
+        let live = InputSession(client: view, runtime: runtime)
+        defer { live.hide() }
+        runtime.preferences.learningEnabled = true
+        type("jintian", into: live)
+        live.send(.space)
+        type("panyan", into: live)
+        live.send(.space)
+        #expect(view.string == "今天攀岩")
+        #expect(learned() == ["攀岩"])
+        live.hide()
+        type("jintian", into: live)
+        live.send(.space)
+        type("panyan", into: live)
+        runtime.preferences.clearLearning?()
+        live.send(.space)
+        #expect(view.string == "今天攀岩今天攀岩")
+        #expect(learned().isEmpty)
+    }
+
+    @Test func onlyConfirmedChoicesLearnIncludingNondefaultDigitsAndClicks() async throws {
+        defer { cleanup() }
+        runtime.preferences.learningEnabled = true
+        confirm()
+        type("tian")
+        let second = try #require(session.composition.candidates.dropFirst().first)
+        session.send(.character("2"))
+        #expect(learned() == [second.text])
+        runtime.preferences.clearLearning?()
+        #expect(learned().isEmpty)
+        try enableModel()
+        _ = try await offer()
+        #expect(try tab())
+        #expect(session.send(.cancel))
+        #expect(learned().isEmpty)
+        for click in [false, true] {
+            let words = try await offer()
+            try #require(words.count >= 2)
+            if click {
+                #expect(session.send(.select(1)))
+            } else {
+                #expect(try tab())
+                #expect(session.send(.character("2")))
+            }
+            #expect(learned() == [words[1]])
+            runtime.preferences.clearLearning?()
+            #expect(learned().isEmpty)
+        }
+    }
+
+    @Test func canceledMovedOrRejectedCompositionsAndDifferentOwnersNeverLearn() {
+        defer { cleanup() }
+        runtime.preferences.learningEnabled = true
+        confirm()
+        type("panyan")
+        session.send(.cancel)
+        #expect(learned().isEmpty)
+        confirm()
+        type("panyan")
+        editor.selection = NSRange(location: 0, length: 0)
+        session.send(.space)
+        #expect(learned().isEmpty)
+        session.hide()
+        confirm()
+        type("panyan")
+        editor.rejectInsert = true
+        session.send(.space)
+        #expect(learned().isEmpty)
+        session.hide()
+        confirm() // even a rejected first word must not become an anchor
+        editor.rejectInsert = false
+        type("panyan")
+        session.send(.space)
+        #expect(learned().isEmpty)
+        session.hide()
+        confirm()
+        type("pan")
+        let otherClient = PredictionClient()
+        let other = InputSession(client: otherClient, runtime: runtime)
+        defer { other.hide() }
+        type("panyan", into: other)
+        other.send(.space)
+        type("yan")
+        session.send(.space)
+        #expect(learned().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: continuationFile.path))
+    }
+
+    @Test func secureInputAndSensitiveTermsBlockTheSequence() {
+        defer { cleanup() }
+        runtime.preferences.learningEnabled = true
+        editor.secureInput = true
+        confirm()
+        type("panyan")
+        session.send(.space)
+        runtime.flushLearning()
+        #expect(!FileManager.default.fileExists(atPath: spellingFile.path))
+        #expect(learned().isEmpty)
+        #expect(session.composition.context.isEmpty)
+        editor.secureInput = false
+        session.hide()
+        confirm()
+        type("mima")
+        session.send(.space)
+        type("panyan")
+        session.send(.space)
+        confirm()
+        runtime.flushLearning()
+        #expect(editor.inserted.hasSuffix("今天密码攀岩今天"))
+        #expect(!FileManager.default.fileExists(atPath: continuationFile.path))
+    }
+}
+
+extension PredictionSessionTests {
+    @Test func diagnosticsCountSelectionsButOnlySampleOptedInNondefaultChoices() async throws {
+        defer { cleanup() }
+        let settings = runtime.preferences
+        #expect(settings.diagnosticsEnabled)
+        #expect(!settings.captureChoices)
+        #expect(!settings.learningEnabled)
+        type("tian")
+        session.send(.character("2"))
+        session.hide()
+        let initial = try await runtime.diagnostics.report()
+        let samples = try await runtime.diagnostics.choices()
+        #expect(initial.count(.selection) == 1)
+        #expect(initial.selected(.full, context: false) == 1)
+        #expect(samples.isEmpty)
+
+        settings.captureChoices = true
+        confirm()
+        session.hide()
+        type("tian")
+        #expect(session.composition.selection == 0)
+        session.send(.character("2"))
+        #expect(editor.inserted == "田今天田")
+        let report = try await runtime.diagnostics.report()
+        let choices = try await runtime.diagnostics.choices()
+        #expect(report.count(.selection) == 3)
+        #expect(report.count(.confirmedByNumber) == 2)
+        #expect(report.count(.confirmedBySpace) == 1)
+        #expect(choices.count == 1)
+        let sample = try #require(choices.first)
+        #expect(sample.first == "天")
+        #expect(sample.chosen == "田")
+        #expect(sample.rank == 2)
+
+        let clear = try #require(settings.clearChoices)
+        try await clear()
+        let remaining = try await runtime.diagnostics.choices()
+        let retained = try await runtime.diagnostics.report()
+        #expect(remaining.isEmpty)
+        #expect(retained.count(.selection) == 3)
+    }
+
+    @Test func diagnosticsExcludeSecureCompositionsEvenWhenSecurityChangesMidSpelling() async throws {
+        defer { cleanup() }
+        runtime.preferences.captureChoices = true
+        editor.secureInput = true
+        type("tian")
+        session.send(.character("2"))
+        session.hide()
+        editor.secureInput = false
+        type("ti")
+        editor.secureInput = true
+        type("a")
+        editor.secureInput = false
+        type("n")
+        session.send(.character("2"))
+        #expect(editor.inserted == "田田")
+        let report = try await runtime.diagnostics.report()
+        let choices = try await runtime.diagnostics.choices()
+        #expect(report.count(.selection) == 0)
+        #expect(choices.isEmpty)
+    }
+
+    @Test func diagnosticsSeparateRawReturnAndSegmentsFromWholeCandidateSelection() async throws {
+        defer { cleanup() }
+        runtime.preferences.captureChoices = true
+        type("jintian")
+        session.send(.enter)
+        #expect(editor.inserted == "jintian")
+        type("jintian")
+        session.send(.move(-1))
+        session.send(.space)
+        #expect(session.composition.raw == "tian")
+        session.send(.character("2"))
+        #expect(editor.inserted == "jintian今田")
+        let report = try await runtime.diagnostics.report()
+        let choices = try await runtime.diagnostics.choices()
+        #expect(report.count(.rawReturn) == 1)
+        #expect(report.count(.segment) == 1)
+        #expect(report.count(.selection) == 0)
+        #expect(choices.isEmpty)
+    }
+
+    @Test func rejectedInsertDoesNotBecomeAChoiceSample() async throws {
+        defer { cleanup() }
+        runtime.preferences.captureChoices = true
+        editor.rejectInsert = true
+        type("tian")
+        session.send(.select(1))
+        #expect(editor.inserted.isEmpty)
+        let report = try await runtime.diagnostics.report()
+        let choices = try await runtime.diagnostics.choices()
+        #expect(report.count(.selection) == 1)
+        #expect(report.count(.insertionUnverified) == 1)
+        #expect(choices.isEmpty)
+    }
+
+    @Test func diagnosticsCanBeStoppedAndClearedWithoutReenablingCollection() async throws {
+        defer { cleanup() }
+        let settings = runtime.preferences
+        settings.captureChoices = true
+        type("tian")
+        session.send(.select(1))
+        session.hide()
+        // Disabling drops unsaved events and deletes the separate word samples.
+        let saved = try await runtime.diagnostics.report()
+        #expect(saved.count(.selection) == 1)
+        let savedChoices = try await runtime.diagnostics.choices()
+        #expect(savedChoices.count == 1)
+        settings.diagnosticsEnabled = false
+        #expect(!settings.captureChoices)
+        confirm()
+        type("tian")
+        session.send(.enter)
+        let stopped = try await runtime.diagnostics.report()
+        #expect(stopped.count(.selection) == 1)
+        #expect(stopped.count(.rawReturn) == 0)
+        let clear = try #require(settings.clearDiagnostics)
+        try await clear()
+        let cleared = try await runtime.diagnostics.report()
+        let choices = try await runtime.diagnostics.choices()
+        #expect(cleared.count(.selection) == 0)
+        #expect(choices.isEmpty)
+        #expect(!settings.diagnosticsEnabled)
+        settings.diagnosticsEnabled = true
+        settings.captureChoices = true
+        let restored = try await runtime.diagnostics.choices()
+        #expect(restored.isEmpty)
+    }
+
+    @Test func predictionAcceptanceIsNotCountedAsAnIndependentPredictionHit() async throws {
+        defer { cleanup() }
+        try enableModel()
+        let words = try await offer()
+        #expect(try tab())
+        #expect(session.send(.space))
+        session.hide()
+        #expect(editor.inserted == "今天" + words[0])
+        let report = try await runtime.diagnostics.report()
+        #expect(report.count(.selection) == 1)
+        #expect(report.count(.predictionShown) == 1)
+        #expect(report.count(.predictionAccepted) == 1)
+        #expect(report.count(.predictionCompared) == 0)
+        #expect(report.count(.predictionHit1) == 0)
+    }
+
+    @Test func independentlyTypedContinuationIsComparedWithTheVisiblePredictionOnce() async throws {
+        defer { cleanup() }
+        try enableModel()
+        let words = try await offer()
+        #expect(words.first == "天气")
+        type("tianqi")
+        session.send(.space)
+        session.hide()
+        #expect(editor.inserted == "今天天气")
+        let report = try await runtime.diagnostics.report()
+        #expect(report.count(.selection) == 2)
+        #expect(report.selected(.full, context: true) == 1)
+        #expect(report.count(.predictionShown) == 1)
+        #expect(report.count(.predictionAccepted) == 0)
+        #expect(report.count(.predictionCompared) == 1)
+        #expect(report.count(.predictionHit1) == 1)
+        #expect(report.count(.predictionHit5) == 1)
+        #expect(report.count(.predictionHitVisible) == 1)
+    }
+}
+
+extension PredictionSessionTests {
+    @Test func predictionsCannotBeComparedAcrossPanelsOrChangedInsertionPoints() async throws {
+        defer { cleanup() }
+        try enableModel()
+        _ = try await offer()
+        type("ti")
+        let otherClient = PredictionClient()
+        let other = InputSession(client: otherClient, runtime: runtime)
+        defer { other.hide() }
+        type("jin", into: other)
+        type("anqi")
+        session.send(.space)
+        session.hide()
+        _ = try await offer()
+        type("tianqi")
+        editor.markedSelection.location = 0
+        session.send(.space)
+        let report = try await runtime.diagnostics.report()
+        #expect(report.count(.predictionReplaced) == 2)
+        #expect(report.count(.predictionCompared) == 0)
+    }
+
+    @Test func privacyBoundariesSuppressSamplesWithoutEnablingLearning() async throws {
+        defer { cleanup() }
+        runtime.preferences.captureChoices = true
+        type("mima")
+        session.send(.space)
+        type("tian")
+        session.send(.character("2"))
+        #expect(try await runtime.diagnostics.choices().isEmpty)
+        session.hide()
+        type("ti")
+        try await runtime.diagnostics.clear()
+        type("an")
+        session.send(.select(1))
+        session.hide()
+        type("tian")
+        runtime.preferences.captureChoices = false
+        runtime.preferences.captureChoices = true
+        session.send(.select(1))
+        #expect(try await runtime.diagnostics.choices().isEmpty)
+        #expect(!runtime.preferences.learningEnabled)
+    }
+
+    @Test func choiceUsesAbsoluteRankAndRecordsConfirmationMethodAfterNavigation() async throws {
+        defer { cleanup() }
+        runtime.preferences.captureChoices = true
+        type("tian")
+        session.send(.move(1))
+        session.send(.enter)
+        session.hide()
+        type("tian")
+        session.send(.select(1))
+        session.hide()
+        type("tian")
+        session.send(.move(1))
+        session.composition.setRows(session.composition.candidates.indices.map { $0..<($0 + 1) })
+        #expect(session.composition.pageStart == 1)
+        session.send(.character("1"))
+        #expect(editor.inserted == "田田田")
+        let samples = try await runtime.diagnostics.choices()
+        let report = try await runtime.diagnostics.report()
+        #expect(report.count(.confirmedByReturn) == 1)
+        #expect(report.count(.confirmedByClick) == 1)
+        #expect(report.count(.rawReturn) == 0)
+        #expect(samples.count == 1)
+        #expect(samples.first?.rank == 2)
+    }
+}
+
+extension PredictionSessionTests {
+    @Test func initialsUseTheEnginesReadingAndExportContainsNoText() async throws {
+        defer { cleanup() }
+        runtime.preferences.captureChoices = true
+        type("jt")
+        session.send(.space)
+        #expect(editor.inserted == "今天")
+        type("tian")
+        session.send(.character("2"))
+        let report = try await runtime.diagnostics.report()
+        #expect(report.selected(.initials2, context: false) == 1)
+        #expect(report.selected(.full, context: true) == 1)
+        #expect(report.firstInitials == "100.0%")
+        let load = try #require(runtime.preferences.loadDiagnostics)
+        let stats = try await load()
+        let encoded = String(decoding: stats.json, as: UTF8.self)
+        #expect(!encoded.contains("今天") && !encoded.contains("田") && !encoded.contains("tian"))
+        #expect(stats.summary.contains("非首选最多"))
+        #expect(stats.metrics.count == 3)
+        let loadWords = try #require(runtime.preferences.loadChoices)
+        #expect(try await loadWords().first?.contains("天 → 田") == true)
+    }
+}

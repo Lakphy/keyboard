@@ -1,7 +1,7 @@
 import SwiftUI
 
 public struct PreferencesView: View {
-    private enum Pane { case input, phrases }
+    private enum Pane { case input, phrases, diagnostics }
     @Bindable private var store: PreferenceStore
     @State private var pane = Pane.input
     @State private var confirmingReset = false
@@ -15,11 +15,12 @@ public struct PreferencesView: View {
             Picker("设置", selection: $pane) {
                 Label("输入", systemImage: "keyboard").tag(Pane.input)
                 Label("用户词库", systemImage: "text.book.closed").tag(Pane.phrases)
+                if store.loadDiagnostics != nil { Label("诊断", systemImage: "chart.bar").tag(Pane.diagnostics) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .controlSize(.large)
-            .frame(width: 240)
+            .frame(width: 360)
             .padding(.vertical, 12)
 
             switch pane {
@@ -27,6 +28,8 @@ public struct PreferencesView: View {
                 inputOptions
             case .phrases:
                 PhraseLibraryView(store: store)
+            case .diagnostics:
+                DiagnosticsView(store: store)
             }
         }
         .frame(minWidth: 520, idealWidth: 590, minHeight: 420, idealHeight: 500)
@@ -61,6 +64,14 @@ public struct PreferencesView: View {
                     Text("使用中文标点符号")
                     Text("将逗号、句号等转换为中文标点。")
                 }
+                Toggle(isOn: $store.correctionEnabled) {
+                    Text("拼音自动纠错")
+                    Text("拼错时提供纠正后的中文候选。直接按回车可输入原拼写。")
+                }
+                Toggle(isOn: $store.showPredictions) {
+                    Text("上屏后显示联想词")
+                    Text("点按联想词，或按 Tab 后用数字键选词。按 Esc 收起。")
+                }
             }
 
             Section {
@@ -79,7 +90,7 @@ public struct PreferencesView: View {
                 .buttonStyle(.plain)
                 Toggle(isOn: $store.learningEnabled) {
                     Text("自动学习选词习惯")
-                    Text("记录手动确认的候选词及其拼音。关闭后，学习记录不参与排序。")
+                    Text("在本机记录确认的拼音选词和连续上屏的中文搭配，用于排序和联想。关闭后保留记录，停止学习和使用。")
                 }
                 HStack {
                     Text("学习记录")
@@ -98,7 +109,7 @@ public struct PreferencesView: View {
             Button("取消", role: .cancel) {}
             Button("清除", role: .destructive) { store.clearLearning?() }
         } message: {
-            Text("此操作无法撤销。用户词库中的词条会保留。")
+            Text("将删除本机的拼音选词和联想记录。此操作无法撤销，用户词库中的词条会保留。")
         }
     }
 }

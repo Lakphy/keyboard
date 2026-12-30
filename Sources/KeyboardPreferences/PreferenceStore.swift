@@ -7,7 +7,11 @@ public final class PreferenceStore {
         var pageSize = 7
         var automaticSizing = true
         var chinesePunctuation = true
+        var correctionEnabled = true
+        var showPredictions = true
         var learningEnabled = false
+        var diagnosticsEnabled = true
+        var captureChoices = false
 
         init() {}
 
@@ -17,7 +21,15 @@ public final class PreferenceStore {
             // Older releases always wrote the default 7, even if the user never changed it.
             automaticSizing = try values.decodeIfPresent(Bool.self, forKey: .automaticSizing) ?? (pageSize == 7)
             chinesePunctuation = try values.decode(Bool.self, forKey: .chinesePunctuation)
+            correctionEnabled = try values.decodeIfPresent(Bool.self, forKey: .correctionEnabled) ?? true
+            showPredictions = try values.decodeIfPresent(Bool.self, forKey: .showPredictions) ?? true
             learningEnabled = try values.decode(Bool.self, forKey: .learningEnabled)
+            if values.contains(.diagnosticsEnabled) {
+                diagnosticsEnabled = try values.decode(Bool.self, forKey: .diagnosticsEnabled)
+            }
+            if diagnosticsEnabled {
+                captureChoices = try values.decodeIfPresent(Bool.self, forKey: .captureChoices) ?? false
+            }
         }
 
         var fixedPageSize: Int? {
@@ -38,6 +50,10 @@ public final class PreferenceStore {
     var errorMessage: String?
     @ObservationIgnored public var onChange: (() -> Void)?
     @ObservationIgnored public var clearLearning: (() -> Void)?
+    @ObservationIgnored public var loadDiagnostics: (@MainActor () async throws -> DiagnosticsReport)?
+    @ObservationIgnored public var clearDiagnostics: (@MainActor () async throws -> Void)?
+    @ObservationIgnored public var loadChoices: (@MainActor () async throws -> [String])?
+    @ObservationIgnored public var clearChoices: (@MainActor () async throws -> Void)?
 
     public var pageSize: Int {
         get { options.pageSize }
@@ -60,9 +76,33 @@ public final class PreferenceStore {
         set { set(\.chinesePunctuation, newValue) }
     }
 
+    public var correctionEnabled: Bool {
+        get { options.correctionEnabled }
+        set { set(\.correctionEnabled, newValue) }
+    }
+
+    public var showPredictions: Bool {
+        get { options.showPredictions }
+        set { set(\.showPredictions, newValue) }
+    }
+
     public var learningEnabled: Bool {
         get { options.learningEnabled }
         set { set(\.learningEnabled, newValue) }
+    }
+
+    public var diagnosticsEnabled: Bool {
+        get { options.diagnosticsEnabled }
+        set { set(\.diagnosticsEnabled, newValue) }
+    }
+
+    public var captureChoices: Bool {
+        get { options.captureChoices }
+        set { set(\.captureChoices, options.diagnosticsEnabled && newValue) }
+    }
+
+    public func reportDiagnosticsError(_ message: String) {
+        errorMessage = message
     }
 
     public convenience init() {
@@ -76,7 +116,9 @@ public final class PreferenceStore {
             options = try Self.load(Options.self, from: url) ?? Options()
         } catch {
             canWriteOptions = false
-            errorMessage = "无法读取 preferences.json，已暂时使用默认设置。\n\(error.localizedDescription)"
+            // An unreadable preferences file may contain an explicit opt-out.
+            options.diagnosticsEnabled = false
+            errorMessage = "无法读取 preferences.json，已暂停诊断，其他选项暂用默认设置。\n\(error.localizedDescription)"
         }
         do {
             phrases = try Self.load([UserPhrase].self, from: directory.appending(path: "phrases.json")) ?? []
@@ -106,14 +148,24 @@ public final class PreferenceStore {
         }
         var updated = options
         updated[keyPath: path] = value
+        // A single write and callback prevent capture from outliving the
+        // parent switch, even momentarily. Re-enabling requires fresh consent.
+        if !updated.diagnosticsEnabled { updated.captureChoices = false }
         guard updated != options else { return }
         do {
             try Self.save(updated, to: directory.appending(path: "preferences.json"))
-            options = updated
-            onChange?()
         } catch {
-            errorMessage = "无法保存设置。\n\(error.localizedDescription)"
+            // Failed writes must never start collecting data. A request to
+            // stop takes effect immediately, even on a read-only volume.
+            guard (options.diagnosticsEnabled && !updated.diagnosticsEnabled)
+                || (options.captureChoices && !updated.captureChoices) else {
+                errorMessage = "无法保存设置。\n\(error.localizedDescription)"
+                return
+            }
+            errorMessage = "本次已停止对应的记录，但无法保存设置。下次启动时请重新确认。\n\(error.localizedDescription)"
         }
+        options = updated
+        onChange?()
     }
 
     func save(_ phrase: UserPhrase, replacing original: UserPhrase?) async throws {

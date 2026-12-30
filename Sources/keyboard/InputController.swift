@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import InputMethodKit
 
 /// IMK delivers controller callbacks on the application's main run loop.
@@ -76,6 +77,9 @@ final class KeyboardInputController: IMKInputController, TextClient {
         client()?.insertText(text, replacementRange: insertion)
     }
 
+    @MainActor var selection: NSRange { client()?.selectedRange() ?? insertion }
+    @MainActor var markedSelection: NSRange { client()?.markedRange() ?? insertion }
+    @MainActor var secureInput: Bool { IsSecureEventInputEnabled() }
     @MainActor var clientLevel: Int { Int(client()?.windowLevel() ?? 0) }
     @MainActor var followsDigit: Bool? {
         guard let input = client() else { return nil }

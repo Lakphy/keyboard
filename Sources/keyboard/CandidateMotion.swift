@@ -1,7 +1,7 @@
 import Foundation
 
 /// Interpolate window edges, never scale the glyphs. A window next to the
-/// insertion point can grow down or up. If it would cross the caret, snap.
+/// insertion point can grow down or up. Only interpolate within a single side.
 struct CandidateMotion {
     let start: CGRect
     let target: CGRect
@@ -66,4 +66,47 @@ struct CandidateMotion {
         return CGRect(x: left, y: pinsTop ? target.maxY - height : target.minY,
                       width: right - left, height: height)
     }
+}
+
+/// The lower strip and the upper grid share one display clock but never
+/// sweep over the text. Drive both from the height of the upper surface so
+/// a reversal can resume at exactly the same frames and opacity.
+struct CandidateSideChange {
+    let strip: CGRect
+    let grid: CGRect
+    let opening: Bool
+    let opacity: CGFloat
+    var upper: CGRect
+    var destination: CGRect { opening ? grid : strip }
+    var folded: CGRect { CGRect(origin: CGPoint(x: strip.minX, y: grid.minY), size: strip.size) }
+
+    init?(strip: CGRect, grid: CGRect, caret: CGRect, opening: Bool, opacity: CGFloat, previous: Self?) {
+        guard strip.maxY <= caret.minY - CandidatePosition.gap,
+              grid.minY >= caret.maxY + CandidatePosition.gap, grid.height > strip.height,
+              grid.minX <= strip.minX, strip.maxX <= grid.maxX else { return nil }
+        self.strip = strip
+        self.grid = grid
+        self.opening = opening
+        self.opacity = opacity
+        upper = grid
+        if let previous, previous.strip == strip && previous.grid == grid {
+            upper = previous.upper
+        } else if opening {
+            upper = folded
+        }
+    }
+
+    func resize(now: TimeInterval) -> CandidateMotion? {
+        CandidateMotion(from: upper, to: opening ? grid : folded, now: now)
+    }
+
+    /// Finish the transfer early, leaving most of the opening to reveal
+    /// the other rows. The lower strip moves only within the caret gap.
+    var upperWeight: CGFloat {
+        let progress = (upper.height - strip.height) / (grid.height - strip.height)
+        let t = min(1, max(0, progress / 0.40))
+        return t * t * (3 - 2 * t)
+    }
+
+    var lower: CGRect { strip.offsetBy(dx: 0, dy: (4 * upperWeight).rounded()) }
 }

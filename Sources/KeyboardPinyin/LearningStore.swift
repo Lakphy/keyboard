@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 /// Only explicit selections are eligible for local learning. Keep one preferred
 /// conversion per spelling, bounded to the most recent 2,048 distinct codes.
@@ -36,7 +37,7 @@ public final class LearningStore {
                     withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 try JSONEncoder().encode(entries).write(to: url, options: .atomic)
             } catch {
-                NSLog("keyboard未能保存用户选词")
+                Logger(subsystem: "org.lakphy.inputmethod.keyboard", category: "learning").error("keyboard未能保存用户选词")
             }
         }
         pending = task
@@ -59,7 +60,7 @@ public final class LearningStore {
         writer.sync {
             if FileManager.default.fileExists(atPath: url.path) {
                 do { try FileManager.default.removeItem(at: url) }
-                catch { NSLog("keyboard未能删除用户选词文件") }
+                catch { Logger(subsystem: "org.lakphy.inputmethod.keyboard", category: "learning").error("keyboard未能删除用户选词文件") }
             }
         }
     }

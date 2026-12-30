@@ -17,6 +17,8 @@
 
 ## Typing
 
+Offline Pinyin correction is on by default. Type `diama` and press Space for 代码, or press Return to keep `diama`. You can disable correction in the Input settings.
+
 | Key | Action |
 | --- | --- |
 | Space or 1–9 | Confirm the highlighted candidate or select by position in the current row |
@@ -25,7 +27,11 @@
 | ↓ then Tab | Expand the panel and cycle through frequency, radicals, stroke count, emoji and character components |
 | Esc | Cancel the current composition |
 
-The input method runs locally. Learning is off by default. Personal phrases and learned preferences are stored separately under `~/Library/Application Support/keyboard/`.
+Type one initial per syllable after a Chinese phrase. For example, `bj` can suggest 北京 after 想去 and 背景 after 桌面. After committing Chinese text, click a suggestion or press Tab to enter the suggestion row. Space, Return and number keys keep their usual behavior until you enter that row. The “上屏后显示联想词” setting hides the row without disabling contextual ranking. See [independent prediction benchmarks and replay protocol (中文)](Docs/Association-v5.md).
+
+The input method runs locally. The session keeps up to 12 recently committed Chinese characters in memory and clears them on cursor movement or loss of focus. Learning is off by default. With learning enabled, the app stores salted digests of short contexts and the selected continuation words in plain text. Personal phrases and learned preferences are stored separately under `~/Library/Application Support/keyboard/`.
+
+[Local diagnostics](Docs/Diagnostics.md) keep 14 days of aggregate counts and timings by default. You can disable them, export a numeric report or clear them in Settings. A separate, opt-in feature stores up to 100 pairs of short Chinese words in plain text for seven days when you choose an alternative. Turning it off deletes the examples. Exports exclude examples. No diagnostic data is uploaded.
 
 ## Development status
 

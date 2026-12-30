@@ -24,6 +24,10 @@ __pycache__/
 *.provisionprofile
 preferences.json
 learned.json
+continuations.json
+Diagnostics/usage.json
+Diagnostics/choices.json
+keyboard-使用统计*.json
 phrases.json
 *.ips
 *.crash

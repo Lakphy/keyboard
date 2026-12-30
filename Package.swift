@@ -10,12 +10,14 @@ let package = Package(
     ],
     targets: [
         .target(name: "KeyboardCore"),
+        .target(name: "KeyboardDiagnostics"),
         .target(name: "KeyboardEnglish", dependencies: ["KeyboardCore"]),
         .target(name: "KeyboardPinyin", dependencies: ["KeyboardCore"]),
         .target(name: "KeyboardPreferences"),
-        .executableTarget(name: "keyboard", dependencies: ["KeyboardCore", "KeyboardEnglish", "KeyboardPinyin", "KeyboardPreferences"]),
-        .executableTarget(name: "KeyboardTool", dependencies: ["KeyboardCore", "KeyboardPinyin"]),
-        .testTarget(name: "KeyboardAppTests", dependencies: ["keyboard", "KeyboardCore", "KeyboardEnglish", "KeyboardPinyin"]),
+        .executableTarget(name: "keyboard", dependencies: ["KeyboardCore", "KeyboardEnglish", "KeyboardPinyin", "KeyboardPreferences", "KeyboardDiagnostics"]),
+        .executableTarget(name: "KeyboardTool", dependencies: ["KeyboardCore", "KeyboardPinyin", "KeyboardDiagnostics"]),
+        .testTarget(name: "KeyboardDiagnosticsTests", dependencies: ["KeyboardDiagnostics"]),
+        .testTarget(name: "KeyboardAppTests", dependencies: ["keyboard", "KeyboardCore", "KeyboardEnglish", "KeyboardPinyin", "KeyboardDiagnostics"]),
         .testTarget(name: "KeyboardCoreTests", dependencies: ["KeyboardCore", "KeyboardPinyin"]),
         .testTarget(name: "KeyboardPreferencesTests", dependencies: ["KeyboardPreferences"])
     ]

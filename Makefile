@@ -17,7 +17,8 @@ $(BUILD)/KeyboardMenu.tiff: Tools/Icons.swift | $(BUILD)
 	xcrun swift -swift-version 6 Tools/Icons.swift "$@"
 
 app: compile $(BUILD)/KeyboardMenu.tiff | $(BUILD)
-	$(BIN)/keyboard-tool build Data/pinyin.tsv "$(BUILD)/pinyin.kbd"
+	cat Data/pinyin.tsv Data/Language/conversation.tsv > "$(BUILD)/dictionary.tsv"
+	$(BIN)/keyboard-tool build "$(BUILD)/dictionary.tsv" "$(BUILD)/pinyin.kbd"
 	mkdir -p "$(RES)" "$(APP)/Contents/MacOS"
 	cp "$(BIN)/keyboard" "$(APP)/Contents/MacOS/"
 	cp Packaging/Info.plist "$(APP)/Contents/"
@@ -26,7 +27,8 @@ app: compile $(BUILD)/KeyboardMenu.tiff | $(BUILD)
 	xcrun actool --compile "$(abspath $(RES))" --platform macosx --minimum-deployment-target 27.0 \
 		--target-device mac --app-icon keyboard --output-partial-info-plist "$(abspath $(BUILD))/icons.plist" \
 		"$(abspath Packaging/keyboard.icon)"
-	cp Data/characters.tsv Data/strokes.tsv Data/english.txt $(BUILD)/pinyin.kbd $(BUILD)/KeyboardMenu.tiff THIRD_PARTY_NOTICES.md "$(RES)/"
+	cp Data/Language/contexts.kbl Data/Language/next.kbw Data/Language/links.kbt Data/Language/topics.kbs Data/Language/initials.kbr $(BUILD)/
+	cp $(BUILD)/contexts.kbl $(BUILD)/next.kbw $(BUILD)/links.kbt $(BUILD)/topics.kbs $(BUILD)/initials.kbr Data/characters.tsv Data/strokes.tsv Data/english.txt $(BUILD)/pinyin.kbd $(BUILD)/KeyboardMenu.tiff THIRD_PARTY_NOTICES.md "$(RES)/"
 	plutil -lint "$(APP)/Contents/Info.plist"
 	codesign --force --sign - "$(APP)"
 	codesign --verify --strict --verbose=2 "$(APP)"
@@ -43,7 +45,9 @@ check-mixed: app
 	$(BUILD)/check-mixed
 
 verify: test check check-mixed
+	python3 -B Tests/Regression/replay_check.py $(BIN)/keyboard-tool $(BUILD)/pinyin.kbd $(BUILD)/contexts.kbl
 	python3 Tests/Regression/compare.py
+	python3 -B Tests/Regression/association.py --model "$(BUILD)/contexts.kbl"
 
 package: verify
 	./Scripts/release.sh --package --skip-build
@@ -59,6 +63,9 @@ install: app
 
 bench: app
 	$(BIN)/keyboard-tool bench $(BUILD)/pinyin.kbd
+	$(BIN)/keyboard-tool bench-context $(BUILD)/pinyin.kbd
+	$(BIN)/keyboard-tool bench-next $(BUILD)/pinyin.kbd
+	$(BIN)/keyboard-tool bench-personal $(BUILD)/pinyin.kbd
 
 .PHONY: enable status
 enable: app

@@ -1,5 +1,11 @@
 * text=auto eol=lf
 *.png binary
+*.kbl binary
+*.kbw binary
+*.kbt binary
+*.kbs binary
+*.kbr binary
+Data/Language/initials.tsv linguist-generated=true
 *.tsv text eol=lf
 Data/pinyin.tsv linguist-generated=true
 Data/characters.tsv linguist-generated=true
