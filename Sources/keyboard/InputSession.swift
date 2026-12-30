@@ -28,6 +28,24 @@ extension Character {
 
 let insertion = NSRange(location: NSNotFound, length: 0)
 
+/// The display task and its optional model task share one monotonic timeline.
+/// Keep them independent so even a non-cooperative model cannot delay the row.
+@MainActor protocol PredictionScheduler {
+    var now: ContinuousClock.Instant { get }
+    func sleep(until deadline: ContinuousClock.Instant) async throws
+    func schedule(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never>
+}
+
+private struct LivePredictionScheduler: PredictionScheduler {
+    var now: ContinuousClock.Instant { .now }
+    func sleep(until deadline: ContinuousClock.Instant) async throws {
+        try await Task.sleep(until: deadline, clock: .continuous)
+    }
+    func schedule(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        Task { await work() }
+    }
+}
+
 @MainActor final class InputSession {
     private(set) var composition: Composition
     private let pinyin: Composition
@@ -54,6 +72,7 @@ let insertion = NSRange(location: NSNotFound, length: 0)
     private var reverseLearning: (() -> Void)?
     private var sensitiveSequence = false
     private var isolatedSpelling = false
+    private let predictionScheduler: any PredictionScheduler
     private var predictionTask: Task<Void, Never>?
     private var cadence = TypingCadence()
     private var interruptedNumber = false
@@ -70,7 +89,9 @@ let insertion = NSRange(location: NSNotFound, length: 0)
         .markedClauseSegment: 0
     ]
 
-    init(client: any TextClient, runtime: Runtime, deferPresentation: Bool = false) {
+    init(client: any TextClient, runtime: Runtime, deferPresentation: Bool = false,
+         predictionScheduler: any PredictionScheduler = LivePredictionScheduler()) {
+        self.predictionScheduler = predictionScheduler
         self.deferPresentation = deferPresentation
         self.runtime = runtime
         usage = SessionDiagnostics(runtime.diagnostics)
@@ -471,12 +492,13 @@ let insertion = NSRange(location: NSNotFound, length: 0)
         guard preferences.showPredictions else { return }
         // Do no model lookup or caret geometry work during rapid typing.
         // Keep the normal commit animation and the new row from overlapping.
-        let display = ContinuousClock.now + .milliseconds(155)
+        let scheduler = predictionScheduler
+        let display = scheduler.now + .milliseconds(155)
         let lead: Duration = runtime.predictor?.isReady == true && pinyin.context.utf16.count >= 4
             ? .milliseconds(65) : .zero
         predictionTask?.cancel()
-        predictionTask = Task { [weak self] in
-            do { try await Task.sleep(until: display - lead, clock: .continuous) } catch { return }
+        predictionTask = scheduler.schedule { [weak self] in
+            do { try await scheduler.sleep(until: display - lead) } catch { return }
             guard !Task.isCancelled else { return }
             await self?.offerPredictions(at: display)
         }
@@ -500,25 +522,26 @@ let insertion = NSRange(location: NSNotFound, length: 0)
         usage.measure(.prediction, start: start)
         guard !words.isEmpty else { usage.record(.predictionEmpty); return }
         if let predictor = runtime.predictor {
+            let scheduler = predictionScheduler
             if !predictor.isReady {
                 predictor.prewarm()
-            } else if ContinuousClock.now < display {
+            } else if scheduler.now < display {
                 // A late prediction must never delay the first frame or replace
                 // a row that the user has already seen. This task owns its own
                 // cancellation and can be abandoned even if the GPU is stalled.
                 var enriched: [String]?
-                let scoring = Task { @MainActor [weak self, words, context = pinyin.context] in
+                let scoring = scheduler.schedule { [weak self, words, context = pinyin.context] in
                     guard !Task.isCancelled, self?.anchor == anchor, self?.isAtAnchor == true,
                           self?.runtime.predictor === predictor else { return }
-                    let remaining = ContinuousClock.now.duration(to: display)
+                    let remaining = scheduler.now.duration(to: display)
                     guard remaining > .milliseconds(15) else { return }
                     let result = await predictor.predict(after: context, candidates: words, timeout: remaining)
-                    if !Task.isCancelled, !result.isEmpty, ContinuousClock.now < display {
+                    if !Task.isCancelled, !result.isEmpty, scheduler.now < display {
                         enriched = Array(result.prefix(limit))
                     }
                 }
                 defer { scoring.cancel() }
-                do { try await Task.sleep(until: display, clock: .continuous) } catch { return }
+                do { try await scheduler.sleep(until: display) } catch { return }
                 if let enriched { words = enriched }
                 guard !Task.isCancelled, self.anchor == anchor, runtime.predictor === predictor,
                       !composition.isActive, preferences.showPredictions, isAtAnchor else { return }

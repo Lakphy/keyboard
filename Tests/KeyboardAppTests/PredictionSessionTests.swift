@@ -68,6 +68,10 @@ struct PredictionActionTests {
     var isReady = false
     var hold = false
     var requests: [String] = []
+    private(set) var budgets: [Duration] = []
+    private(set) var fallback: [String] = []
+    private(set) var cancelledOnReturn: [Bool] = []
+    var isWaiting: Bool { pending != nil }
     private var pending: CheckedContinuation<Void, Never>?
     func prewarm() { isReady = true }
     func stop() { isReady = false; release() }
@@ -78,8 +82,68 @@ struct PredictionActionTests {
     }
     func predict(after context: String, candidates: [String], timeout: Duration) async -> [String] {
         requests.append(context)
+        budgets.append(timeout)
+        fallback = candidates
         if hold { await withCheckedContinuation { pending = $0 } }
+        cancelledOnReturn.append(Task.isCancelled)
         return ["模型已返回"]
+    }
+}
+
+/// Only advance model time when the test asks. Even a cold dictionary lookup
+/// or a busy CI main actor cannot consume the scoring budget. Every job is
+/// either running, sleeping until a virtual deadline, or held by the decoder.
+@MainActor private final class ManualPredictionScheduler: PredictionScheduler {
+    private let predictor: TestPredictor
+    private(set) var now = ContinuousClock.now
+    private var jobs = 0
+    private var sleepers: [UUID: (ContinuousClock.Instant, CheckedContinuation<Void, Never>)] = [:]
+
+    init(_ predictor: TestPredictor) { self.predictor = predictor }
+
+    func schedule(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        jobs += 1
+        return Task {
+            defer { jobs -= 1 }
+            await work()
+        }
+    }
+
+    func sleep(until deadline: ContinuousClock.Instant) async throws {
+        try Task.checkCancellation()
+        guard now < deadline else { return }
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { sleepers[id] = (deadline, $0) }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.wake(id) }
+        }
+        try Task.checkCancellation()
+    }
+
+    private func wake(_ id: UUID) {
+        sleepers.removeValue(forKey: id)?.1.resume()
+    }
+
+    func advance(by milliseconds: Int) async throws {
+        now += .milliseconds(milliseconds)
+        for (id, waiter) in sleepers where waiter.0 <= now { wake(id) }
+        try await waitUntil { jobs == sleepers.count + (predictor.isWaiting ? 1 : 0) }
+    }
+
+    func finish() async throws {
+        try await waitUntil { jobs == 0 }
+    }
+
+    private func waitUntil(_ ready: () -> Bool) async throws {
+        // The real clock is a deadlock watchdog only. Returning from a mock
+        // request is insufficient: the caller must also finish consuming it.
+        let watchdog = ContinuousClock.now + .seconds(5)
+        while !ready() && ContinuousClock.now < watchdog {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        try #require(ready(), "Prediction tasks stalled: \(jobs) jobs, \(sleepers.count) sleepers, model waiting: \(predictor.isWaiting)")
     }
 }
 
@@ -151,9 +215,9 @@ struct PredictionActionTests {
         runtime.engine.languageModel = try AssociationModel(url: root.appending(path: "Data/Language/contexts.kbl"))
     }
 
-    private func confirm() {
-        for c in "jintian" { session.send(.character(c)) }
-        session.send(.space)
+    private func confirm(in target: InputSession? = nil) {
+        type("jintian", into: target)
+        (target ?? session).send(.space)
     }
 
     private func offer() async throws -> [String] {
@@ -249,65 +313,117 @@ struct PredictionActionTests {
         #expect(runtime.panel.isVisible)
     }
 
-    @Test func aSlowLocalModelNeverHoldsUpTheRowOrReplacesItLater() async throws {
-        defer { predictor.stop(); cleanup() }
+    private func modelSession() throws -> (InputSession, ManualPredictionScheduler) {
         try enableModel()
         #expect(runtime.predictor == nil && !predictor.isReady)
         runtime.preferences.localQwenEnabled = true
+        let clock = ManualPredictionScheduler(predictor)
+        return (InputSession(client: editor, runtime: runtime, predictionScheduler: clock), clock)
+    }
+
+    @Test func aSlowLocalModelNeverHoldsUpTheRowOrReplacesItLater() async throws {
+        let (target, clock) = try modelSession()
+        defer { target.hide(); predictor.stop(); cleanup() }
         predictor.hold = true
-        confirm()
-        let original = try await offer()
-        #expect(predictor.requests == ["今天今天"])
-        #expect(!original.contains("模型已返回"))
+        confirm(in: target)
+        confirm(in: target)
+        try await clock.advance(by: 89)
+        #expect(predictor.requests.isEmpty)
+        try await clock.advance(by: 1)
+        try #require(predictor.isWaiting && predictor.requests == ["今天今天"])
+        #expect(predictor.budgets == [.milliseconds(65)])
+        try await clock.advance(by: 64)
+        #expect(runtime.panel.predictions(for: target) == nil)
+        try await clock.advance(by: 1)
+        let original = try #require(runtime.panel.predictions(for: target))
+        let words = original.cells.map(\.text)
+        try #require(!words.isEmpty && predictor.isWaiting && predictor.cancelledOnReturn.isEmpty)
+        #expect(original.selection == nil && !target.composition.isActive)
+        #expect(original.cells.map(\.number) == Array(1...words.count))
+        #expect(words == Array(predictor.fallback.prefix(words.count)))
         predictor.release()
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(runtime.panel.predictions(for: session)?.cells.map(\.text) == original)
-        let enriched = try await offer()
-        #expect(enriched == ["模型已返回"])
+        try await clock.finish()
+        #expect(predictor.cancelledOnReturn == [true])
+        #expect(runtime.panel.predictions(for: target)?.cells.map(\.text) == words)
+
+        // A timely result on the next commit must still be usable.
+        confirm(in: target)
+        try await clock.advance(by: 90)
+        #expect(predictor.cancelledOnReturn == [true, false])
+        #expect(runtime.panel.predictions(for: target) == nil)
+        try await clock.advance(by: 65)
+        #expect(runtime.panel.predictions(for: target)?.cells.map(\.text) == ["模型已返回"])
         runtime.preferences.localQwenEnabled = false
         #expect(runtime.predictor == nil && !predictor.isReady)
-        #expect(runtime.panel.predictions(for: session) == nil)
+        #expect(runtime.panel.predictions(for: target) == nil)
+    }
+
+    @Test(arguments: [139, 140, 155, 300])
+    func lateWakeRespectsMinimumScoringBudget(_ wake: Int) async throws {
+        let (target, clock) = try modelSession()
+        defer { target.hide(); predictor.stop(); cleanup() }
+        confirm(in: target)
+        confirm(in: target)
+        // Simulate an overloaded main actor waking with 16 ms, 15 ms,
+        // zero or negative time left. Only the first can admit a request.
+        try await clock.advance(by: wake)
+        if wake < 155 {
+            #expect(runtime.panel.predictions(for: target) == nil)
+            try await clock.advance(by: 155 - wake)
+        }
+        let row = try #require(runtime.panel.predictions(for: target))
+        if wake == 139 {
+            #expect(predictor.budgets == [.milliseconds(16)])
+            #expect(row.cells.map(\.text) == ["模型已返回"])
+        } else {
+            #expect(predictor.requests.isEmpty)
+            #expect(!row.cells.isEmpty && !row.cells.contains { $0.text == "模型已返回" })
+        }
     }
 
     @Test func continuedTypingDiscardsAnInFlightLocalScore() async throws {
-        defer { predictor.stop(); cleanup() }
-        try enableModel()
-        runtime.preferences.localQwenEnabled = true
+        let (target, clock) = try modelSession()
+        defer { target.hide(); predictor.stop(); cleanup() }
         predictor.hold = true
-        confirm()
-        confirm()
-        for _ in 0..<200 where predictor.requests.isEmpty { try await Task.sleep(for: .milliseconds(3)) }
-        try #require(predictor.requests == ["今天今天"])
-        #expect(session.send(.character("j")))
+        confirm(in: target)
+        confirm(in: target)
+        try await clock.advance(by: 90)
+        try #require(predictor.isWaiting && predictor.requests == ["今天今天"])
+        #expect(runtime.panel.predictions(for: target) == nil)
+        #expect(target.send(.character("j")))
         predictor.release()
-        try await Task.sleep(for: .milliseconds(180))
-        #expect(runtime.panel.predictions(for: session) == nil)
-        #expect(session.composition.isActive)
-        #expect(session.composition.raw == "j")
+        // Both tasks must finish even if we never reach the display deadline.
+        try await clock.finish()
+        #expect(predictor.cancelledOnReturn.count == 1)
+        try await clock.advance(by: 65)
+        #expect(runtime.panel.predictions(for: target) == nil)
+        #expect(target.composition.isActive && target.composition.raw == "j")
     }
 
     @Test func localModelRequiresConfirmedNonsensitiveAdjacentInputWithoutLearning() async throws {
-        defer { predictor.stop(); cleanup() }
-        try enableModel()
-        runtime.preferences.localQwenEnabled = true
+        let (target, clock) = try modelSession()
+        defer { target.hide(); predictor.stop(); cleanup() }
         runtime.preferences.learningEnabled = false
-        confirm()
-        confirm()
+        confirm(in: target)
+        confirm(in: target)
         editor.selection.location = 0
-        try await Task.sleep(for: .milliseconds(200))
+        try await clock.advance(by: 90)
+        try await clock.advance(by: 65)
         #expect(predictor.requests.isEmpty)
         editor.selection.location = editor.inserted.utf16.count
-        confirm()
-        type("mima")
-        session.send(.space)
-        confirm()
-        try await Task.sleep(for: .milliseconds(200))
+        confirm(in: target)
+        type("mima", into: target)
+        target.send(.space)
+        confirm(in: target)
+        try await clock.advance(by: 90)
+        try await clock.advance(by: 65)
         #expect(predictor.requests.isEmpty)
-        session.hide()
+        target.hide()
         editor.secureInput = true
-        confirm()
-        confirm()
-        try await Task.sleep(for: .milliseconds(200))
+        confirm(in: target)
+        confirm(in: target)
+        try await clock.advance(by: 90)
+        try await clock.advance(by: 65)
         #expect(predictor.requests.isEmpty)
     }
 
