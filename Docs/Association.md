@@ -1,6 +1,6 @@
 # 离线拼音联想和续词的首版基线
 
-**当前版本请看[第四轮续词和首字母盲测](Association-v4.md)。** 本页保留上一轮对照数据，并同步更新重建命令。后来核对发现，固定测试文件和训练文件虽然分开，7000 个抽样片段中有 6994 个也在训练流中出现。因此下文的 LCCC 数字仅供追踪相同任务的版本变化。
+**当前版本请看[v19 引擎和独立盲测](Engine-v19.md)。** 本页保留上一轮对照数据，并同步更新重建命令。后来核对发现，固定测试文件和训练文件虽然分开，7000 个抽样片段中有 6994 个也在训练流中出现。因此下文的 LCCC 数字仅供追踪相同任务的版本变化。
 
 [使用方法](Usage.md#上屏后的联想) · [开发与验证](Development.md) · [来源及许可](../THIRD_PARTY_NOTICES.md)
 
@@ -83,7 +83,7 @@ Apple M1 Pro，macOS 27.4，Release 构建。每组 4,560 次逐键查询，先�
 - [Fcitx libime 的预测实现](https://github.com/fcitx/libime/blob/master/src/libime/core/prediction.cpp)与[上下文辅助拼音输入研究](https://aclanthology.org/D18-1321/)分别提供了续词与跨次输入的思路。这里把带拼音消歧与无拼音建议分开处理。后者取最近一至四字的有效后缀，从预排表读取词条。长历史的单字统计混入较短历史的完整词，结合短语边界、词库后缀和 2,531 对手编搭配。每种前文至多保存 16 个后继，上屏后最多返回九个。
 - [微软研究院的拼写纠正工作](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/spelling_correction_pinyin.pdf)将按键错误与语言概率分开建模。这次保留原本输入的拼写和分隔符，不引入新的自动改键规则。也没有引入神经生成器、云预测或新的持久化用户历史。
 
-代码入口见 [PinyinEngine.swift](../Sources/KeyboardPinyin/PinyinEngine.swift)、[AssociationModel.swift](../Sources/KeyboardPinyin/AssociationModel.swift) 和 [InputSession.swift](../Sources/keyboard/InputSession.swift)。模型是共享的只读数据。前文由当前客户端的组合会话持有，上限 12 个汉字，查询时只取相关后缀。新的输入、选区和面板版本都会使旧的异步请求失效。
+代码入口见 [PinyinEngine.swift](../Sources/KeyboardPinyin/PinyinEngine.swift)、[AssociationModel.swift](../Sources/KeyboardPinyin/AssociationModel.swift) 和 [InputSession.swift](../Sources/keyboard/InputSession.swift)。模型是共享的只读数据。前文由当前客户端的组合会话持有，[v10](Engine-v10.md) 上限为 48 个汉字，各模型查询时只取相关后缀。新的输入、选区和面板版本都会使旧的异步请求失效。
 
 ### 词库选择
 

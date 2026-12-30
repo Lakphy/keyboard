@@ -1,0 +1,5 @@
+source	unique	sample	history	train	tail	windows	window_history	window_train	repeat	unreadable	intents	single	extend	complete
+dulemon	21310	2500	36	301	2153	1855	69	473	2	0	1311	880	1310	194
+afqmc	4346	2500	3	22	2469	2180	17	119	135	0	1909	1739	1863	215
+csl	8219	2500	2	36	2445	3029	4	178	19	0	2828	1500	2828	721
+cmrc2018	2082	2082	13	33	2033	2254	40	309	53	0	1852	1437	1852	368

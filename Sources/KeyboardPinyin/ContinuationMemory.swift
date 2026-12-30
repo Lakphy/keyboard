@@ -9,7 +9,7 @@ public final class ContinuationMemory: Sendable {
     private static let capacity = 2_048
     private static let choicesPerKey = 4
 
-    private struct Choice: Codable, Sendable {
+    fileprivate struct Choice: Codable, Sendable {
         let text: String
         let weight: Double
         let step: Int
@@ -38,7 +38,7 @@ public final class ContinuationMemory: Sendable {
         }
     }
 
-    private struct Snapshot: Codable, Sendable {
+    fileprivate struct Snapshot: Codable, Sendable {
         let version: Int
         let salt: String
         var step = 0
@@ -56,9 +56,7 @@ public final class ContinuationMemory: Sendable {
             }
         }
 
-        mutating func record(_ text: String, after context: String) -> Bool {
-            let keys = keys(for: context)
-            guard !keys.isEmpty else { return false }
+        mutating func record(_ text: String, keys: [String], undo: inout Receipt?) {
             step += 1
             for (depth, key) in keys.enumerated() {
                 var choices = histories[key] ?? []
@@ -83,9 +81,12 @@ public final class ContinuationMemory: Sendable {
             if histories.count > capacity {
                 // Trim in batches, keeping recently reinforced histories.
                 let cutoff = histories.values.map { $0[0].step }.sorted()[capacity / 8 - 1]
-                histories = histories.filter { $0.value[0].step > cutoff }
+                histories = histories.filter { key, row in
+                    guard row[0].step <= cutoff else { return true }
+                    undo?.histories.append((key, row))
+                    return false
+                }
             }
-            return true
         }
 
         func predictions(after context: String, baseline: [String], topics: [UInt64: Topic]) -> [String] {
@@ -198,19 +199,116 @@ public final class ContinuationMemory: Sendable {
         }
     }
 
+    /// A derived word prior. Reuse only direct observations in the existing
+    /// confirmation store, never its overlapping one-to-three-character suffix
+    /// copies. No new text, counter or list is serialized.
+    struct Familiar: Sendable {
+        private struct Hit: Sendable {
+            let last: Int
+            let strength: Double
+            func weight(at step: Int) -> Double {
+                strength * exp2(-Double(step - last) / 256)
+            }
+        }
+        private var hits = [UInt64: Hit]()
+        private var step = 0
+        var isEmpty: Bool { hits.isEmpty }
+
+        fileprivate mutating func observe(_ word: String, at now: Int, support: Double = 1) {
+            step = now
+            guard support > 0, word.utf8.count >= 6, !Topic.excluded.contains(word) else { return }
+            let key = AssociationModel.history(word)
+            guard key > 65535 else { return }
+            let revised = (hits[key]?.weight(at: now) ?? 0) + support
+            hits[key] = Hit(last: now, strength: min(10, revised))
+            trimIfNeeded()
+        }
+
+        private mutating func trimIfNeeded() {
+            if hits.count > 320 {
+                let keep = hits.sorted {
+                    let a = $0.value.weight(at: step), b = $1.value.weight(at: step)
+                    return a != b ? a > b : $0.key < $1.key
+                }.prefix(256)
+                hits = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+            }
+        }
+
+        fileprivate mutating func restore(_ snapshot: Snapshot) {
+            step = snapshot.step
+            for row in snapshot.histories.values {
+                for item in row where item.directEvidence > 0 && step - item.step <= 1024 {
+                    let value = item.directEvidence * item.decay(at: step)
+                    guard value >= 0.12, item.text.utf8.count >= 6, !Topic.excluded.contains(item.text) else { continue }
+                    let key = AssociationModel.history(item.text)
+                    guard key > 65535 else { continue }
+                    let old = hits[key]
+                    let last = max(old?.last ?? 0, item.step)
+                    let total = min(10, (old?.weight(at: last) ?? 0) + item.directEvidence * item.decay(at: last))
+                    hits[key] = Hit(last: last, strength: total)
+                }
+            }
+            trimIfNeeded()
+        }
+
+        func strength(_ key: UInt64) -> Float {
+            guard let hit = hits[key], step - hit.last <= 1024 else { return 0 }
+            return Float(hit.weight(at: step))
+        }
+
+        /// A single recent confirmation can help discovery. Require another
+        /// observation before giving the larger repeated-word bonus.
+        func boost(_ key: UInt64, mentioned: Bool) -> Float {
+            let value = strength(key)
+            guard value > 0.25 else { return 0 }
+            return min(2.65, log1pf(value) * (value < 1.35 ? 0.90 : 1.25) + (mentioned ? 0.58 : 0))
+        }
+
+        func keys(length: Int) -> Set<UInt64> {
+            Set(hits.keys.filter { (4 - ($0.leadingZeroBitCount >> 4)) == length && strength($0) > 0.42 })
+        }
+    }
+
+    /// The owner requests this view only with both learning permissions.
+    func familiarWords() -> Familiar {
+        state.withLock { current in
+            if let profile = current.familiar { return profile }
+            var profile = Familiar()
+            profile.restore(current.snapshot)
+            current.familiar = profile
+            return profile
+        }
+    }
+
+    func dropFamiliarWords() { state.withLock { $0.familiar = nil } }
+
+    // Capture just the affected buckets, including any evictions at capacity.
+    // The receipt is valid for a single confirmation and never goes to disk.
+    fileprivate struct Receipt {
+        var histories: [(String, [Choice]?)]
+        var topics: [(UInt64, Topic?)]
+        let familiar: Familiar?
+    }
+
     private struct State: Sendable {
         var snapshot: Snapshot
+        var familiar: Familiar?
+        var lastChange: UUID?
         var dirty = false
         var topics: [UInt64: Topic] = [:]
 
-        mutating func noteTopic(_ text: String) {
+        mutating func noteTopic(_ text: String, undo: inout Receipt?) {
             guard text.unicodeScalars.count >= 2, !Topic.excluded.contains(text) else { return }
             let key = AssociationModel.history(text)
             guard key > 65535 else { return }
             topics[key] = Topic(last: snapshot.step, previous: topics[key]?.last)
             if topics.count > Topic.window {
                 let now = snapshot.step
-                topics = topics.filter { now - $0.value.last < Topic.window }
+                topics = topics.filter { key, value in
+                    guard now - value.last >= Topic.window else { return true }
+                    undo?.topics.append((key, value))
+                    return false
+                }
             }
         }
     }
@@ -231,15 +329,45 @@ public final class ContinuationMemory: Sendable {
     }
 
     public func record(after context: String, text: String) {
-        guard Self.validWord(text) else { return }
-        let step = state.withLock { state -> Int? in
-            guard state.snapshot.record(text, after: context) else { return nil }
-            state.noteTopic(text)
-            guard url != nil, !state.dirty else { return nil }
-            state.dirty = true
-            return state.snapshot.step
+        _ = learn(after: context, text: text, reversible: false)
+    }
+
+    /// Retain only the affected suffix buckets and topic. The receipt is
+    /// short lived, never serialized and invalidated on clear or a later edit.
+    func learn(after context: String, text: String, reversible: Bool) -> (() -> Void)? {
+        guard Self.validWord(text) else { return nil }
+        let change = reversible ? UUID() : nil
+        let term = AssociationModel.history(text)
+        let mutation = state.withLock { state -> (Receipt?, Int?)? in
+            let keys = state.snapshot.keys(for: context)
+            guard !keys.isEmpty else { return nil }
+            var undo = reversible ? Receipt(histories: keys.map { ($0, state.snapshot.histories[$0]) },
+                                            topics: [(term, state.topics[term])], familiar: state.familiar) : nil
+            state.lastChange = change
+            state.snapshot.record(text, keys: keys, undo: &undo)
+            state.familiar?.observe(text, at: state.snapshot.step)
+            state.noteTopic(text, undo: &undo)
+            let save = url != nil && !state.dirty
+            if save { state.dirty = true }
+            return (undo, save ? state.snapshot.step : nil)
         }
+        guard let (undo, step) = mutation else { return nil }
         if let step { scheduleSave(observed: step) }
+        guard let change, let undo else { return nil }
+        return { [weak self] in
+            guard let self else { return }
+            let save = state.withLock { state in
+                guard state.lastChange == change else { return false }
+                state.lastChange = nil
+                state.snapshot.step -= 1
+                for (key, row) in undo.histories { state.snapshot.histories[key] = row }
+                for (key, topic) in undo.topics { state.topics[key] = topic }
+                if state.familiar != nil { state.familiar = undo.familiar }
+                state.dirty = self.url != nil
+                return state.dirty
+            }
+            if save { writer.async { self.saveIfNeeded() } }
+        }
     }
 
     public func predictions(after context: String, baseline: [String], limit: Int) -> [String] {

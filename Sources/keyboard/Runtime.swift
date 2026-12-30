@@ -10,6 +10,8 @@ import KeyboardPreferences
     static var shared: Runtime!
     let preferences: PreferenceStore
     let diagnostics: UsageRecorder
+    private let qwen: (any LocalContinuationPredictor)?
+    private(set) var predictor: (any LocalContinuationPredictor)?
     private let diagnosticsAllowed: Bool
     static let log = Logger(subsystem: "org.lakphy.inputmethod.keyboard", category: "runtime")
     let panel = CandidatePanel()
@@ -17,24 +19,32 @@ import KeyboardPreferences
     let english: EnglishEngine
     let learning: LearningStore
     private let continuationFile: URL
+    private let profileFile: URL
+    private var persistence: Bool?
     private(set) var learningRevision: UInt64 = 0
     private var settings: NSWindow?
     private var rebuild: Task<Void, Never>?
     private var lastPhrases: [UserPhrase] = []
 
     init(lexicon: Lexicon, testMode: Bool = false, englishVocabulary: URL? = nil, testDirectory: URL? = nil,
-         diagnosticsAllowed: Bool = true) {
+         diagnosticsAllowed: Bool = true, testPredictor: (any LocalContinuationPredictor)? = nil) {
         let directory = testMode ? (testDirectory ?? URL.temporaryDirectory.appending(path: UUID().uuidString))
             : URL.applicationSupportDirectory.appending(path: "keyboard", directoryHint: .isDirectory)
         self.diagnosticsAllowed = diagnosticsAllowed && (!testMode || testDirectory != nil)
         let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
         diagnostics = UsageRecorder(directory: directory, build: build)
         preferences = PreferenceStore(directory: directory)
+        qwen = testMode ? testPredictor : LocalQwen.shared
+        preferences.qwenAvailable = qwen?.isAvailable == true
         learning = LearningStore(url: directory.appending(path: "learned.json"))
         continuationFile = directory.appending(path: "continuations.json")
+        profileFile = directory.appending(path: "topic-profiles.json")
         engine = PinyinEngine(lexicon: lexicon, learning: learning)
         if let model = Bundle.main.url(forResource: "contexts", withExtension: "kbl") {
             engine.languageModel = try? AssociationModel(url: model)
+            if !engine.loadContextModel(in: model.deletingLastPathComponent()) {
+                Self.log.error("Long-context model unavailable")
+            }
         }
         let vocabulary = englishVocabulary ?? Bundle.main.url(forResource: "english", withExtension: "txt")
         english = EnglishEngine(vocabulary: vocabulary.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
@@ -94,7 +104,11 @@ import KeyboardPreferences
         }
         let availability: [(Bool, UsageEvent)] = [(model.hasInitials, .missingInitials), (model.hasTopics, .missingTopics),
                                                   (model.hasWordLinks, .missingLinks), (model.hasWrittenLinks, .missingWrittenLinks),
-                                                  (model.hasContinuations, .missingContinuations)]
+                                                  (model.hasContinuations, .missingContinuations),
+                                                  (model.hasInitialsGrammar, .missingInitialsGrammar),
+                                                  (engine.hasContinuationScorer, .missingContinuationScorer),
+                                                  (model.hasInitialsExpert, .missingInitialsExpert),
+                                                  (engine.hasWordMixer, .missingWordMixer)]
         for (loaded, event) in availability where !loaded {
             diagnostics.record(event)
             Self.log.error("Missing model resource: \(event.rawValue, privacy: .public)")
@@ -102,6 +116,7 @@ import KeyboardPreferences
     }
 
     func flushLearning() {
+        engine.flushAdaptation()
         learning.flush()
         engine.continuationMemory?.flush()
     }
@@ -110,6 +125,8 @@ import KeyboardPreferences
         learningRevision &+= 1
         panel.dismissPredictions()
         learning.clear()
+        do { try engine.clearAdaptation() }
+        catch { preferences.reportLearningError("无法删除本机的跨会话偏好，请检查数据目录的写入权限。") }
         if let memory = engine.continuationMemory {
             memory.clear()
         } else if let attrs = try? FileManager.default.attributesOfItem(atPath: continuationFile.path),
@@ -126,12 +143,30 @@ import KeyboardPreferences
             diagnostics.configure(enabled: preferences.diagnosticsEnabled, captureChoices: preferences.captureChoices)
         }
         if !preferences.showPredictions { panel.dismissPredictions() }
+        let next = preferences.localQwenEnabled && preferences.showPredictions && preferences.qwenAvailable ? qwen : nil
+        if next !== predictor {
+            learningRevision &+= 1
+            panel.dismissPredictions()
+            predictor?.stop()
+            predictor = next
+            next?.prewarm()
+        }
+        if persistence != preferences.persistTopics {
+            if persistence != nil {
+                learningRevision &+= 1
+                panel.dismissPredictions()
+            }
+            persistence = preferences.persistTopics
+            do { try engine.configureAdaptation(file: profileFile, persist: preferences.persistTopics) }
+            catch { preferences.reportLearningError("已停用跨会话偏好，但无法删除原文件。请检查写入权限后清除学习记录。") }
+        }
         if engine.learningEnabled != preferences.learningEnabled {
             learningRevision &+= 1
             panel.dismissPredictions()
             // Drain previously confirmed pairs before detaching the writer.
             // While disabled no continuation file is opened or consulted.
             engine.continuationMemory?.flush()
+            if !preferences.learningEnabled { engine.learningEnabled = false }
             engine.continuationMemory = preferences.learningEnabled ? ContinuationMemory(url: continuationFile) : nil
             engine.learningEnabled = preferences.learningEnabled
         }
@@ -153,6 +188,11 @@ import KeyboardPreferences
     }
 
     func showSettings() {
+        let available = qwen?.isAvailable == true
+        if preferences.qwenAvailable != available {
+            preferences.qwenAvailable = available
+            reload()
+        }
         if settings == nil {
             let window = NSWindow(contentViewController: NSHostingController(rootView: PreferencesView(store: preferences)))
             window.styleMask = [.titled, .closable, .resizable, .miniaturizable]

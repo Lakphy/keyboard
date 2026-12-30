@@ -9,3 +9,13 @@ Data/Language/initials.tsv linguist-generated=true
 *.tsv text eol=lf
 Data/pinyin.tsv linguist-generated=true
 Data/characters.tsv linguist-generated=true
+*.kbc binary
+*.kbn binary
+*.mlmodel binary
+*.kbf binary
+*.kba binary
+*.kby binary
+*.kbm binary
+*.kbx binary
+*.kbe binary
+*.kbj binary

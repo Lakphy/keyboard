@@ -72,6 +72,13 @@ public struct PreferencesView: View {
                     Text("上屏后显示联想词")
                     Text("点按联想词，或按 Tab 后用数字键选词。按 Esc 收起。")
                 }
+                Toggle(isOn: $store.localQwenEnabled) {
+                    Text("本机千问增强")
+                    Text(store.qwenAvailable
+                         ? "将最近上屏的最多 48 个汉字和候选词交给本机千问进程，优化续词联想。无需联网。"
+                         : "需先安装本机千问组件。未安装时使用内置引擎。")
+                }
+                .disabled(!store.localQwenEnabled && (!store.qwenAvailable || !store.showPredictions))
             }
 
             Section {
@@ -92,6 +99,11 @@ public struct PreferencesView: View {
                     Text("自动学习选词习惯")
                     Text("在本机记录确认的拼音选词和连续上屏的中文搭配，用于排序和联想。关闭后保留记录，停止学习和使用。")
                 }
+                Toggle(isOn: $store.persistTopics) {
+                    Text("跨会话记住不同语境的选词偏好")
+                    Text("参考本机已有的续词记录，并额外保存最多 256 个词的主题特征。主题偏好 30 天未更新会过期，关闭此项会删除主题文件。")
+                }
+                .disabled(!store.learningEnabled && !store.persistTopics)
                 HStack {
                     Text("学习记录")
                     Spacer()
@@ -109,7 +121,7 @@ public struct PreferencesView: View {
             Button("取消", role: .cancel) {}
             Button("清除", role: .destructive) { store.clearLearning?() }
         } message: {
-            Text("将删除本机的拼音选词和联想记录。此操作无法撤销，用户词库中的词条会保留。")
+            Text("将删除本机的拼音选词、联想记录和跨会话偏好。此操作无法撤销，用户词库中的词条会保留。")
         }
     }
 }

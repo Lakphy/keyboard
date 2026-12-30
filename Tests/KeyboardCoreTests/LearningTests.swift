@@ -6,6 +6,30 @@ import KeyboardCore
 struct LearningTests {
     private let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
 
+    @Test func undoAtCapacityRestoresEvictedSpellingAndAgeAcrossRestart() throws {
+        let store = LearningStore(url: file)
+        defer { store.clear() }
+        for i in 0..<2_048 {
+            let code = [i / 676, (i / 26) % 26, i % 26].map { UInt8(97 + $0) }
+            store.record(input: String(decoding: code, as: UTF8.self), text: "原词")
+        }
+        let undo = try #require(store.record(input: "xin", text: "新词"))
+        #expect(store.preferred(for: "aaa") == nil)
+        store.flush()
+        undo()
+        #expect(store.preferred(for: "xin") == nil)
+        #expect(store.preferred(for: "aaa") == "原词")
+        // One more confirmation reaches the exact 2,048-step expiry boundary.
+        store.record(input: "aab", text: "原词")
+        store.flush()
+        let reopened = LearningStore(url: file)
+        #expect(reopened.preferred(for: "aaa") == "原词")
+        #expect(reopened.preferred(for: "xin") == nil)
+        reopened.record(input: "aab", text: "原词")
+        #expect(reopened.preferred(for: "aaa") == nil)
+        reopened.flush()
+    }
+
     @Test func remembersOnlyExplicitCompletedSelectionsAndRespectsOptOut() throws {
         defer { try? FileManager.default.removeItem(at: file) }
         let store = LearningStore(url: file)

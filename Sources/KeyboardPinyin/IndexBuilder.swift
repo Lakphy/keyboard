@@ -51,6 +51,8 @@ extension Lexicon {
                    text.unicodeScalars.allSatisfy({ (0x4e00..<0xa000).contains($0.value) }) {
                     let reading = Word(text: String(initials[0]), frequency: frequency, boundaries: 1, match: .exact)
                     groups[Self.readingPrefix + text, default: []].append(reading)
+                    Self.indexCompletions(parts, initials: initials, word: text,
+                                          frequency: frequency, groups: &groups)
                 }
                 // A longer dictionary entry can disambiguate its suffix
                 // after a commit. This is evidence, not a new conversion:
@@ -163,7 +165,8 @@ extension Lexicon {
         }
         continuations.append(to: &groups)
         let extraGroups = groups.reduce(into: 0) { total, group in
-            if group.value.count > 80, (2...5).contains(group.key.utf8.count) {
+            if group.value.count > 80, (2...5).contains(group.key.utf8.count),
+               (group.key.utf8.first ?? 0) >= 97 {
                 total += min(64, group.value.count - 80)
             }
         }
@@ -200,6 +203,17 @@ extension Lexicon {
             if key.utf8.first == Self.deletionPrefix {
                 // A polyphonic word can have different restoration positions.
                 try write(key, Array(words.prefix(16)))
+                continue
+            }
+            if key.hasPrefix(Self.refinementPrefix) || key.hasPrefix(Self.longerPrefix) {
+                var unique = Set<String>()
+                let limit = key.hasPrefix(Self.longerPrefix) ? 32 : 48
+                var entries = [Word]()
+                for word in words where unique.insert(word.text).inserted {
+                    entries.append(word)
+                    if entries.count == limit { break }
+                }
+                try write(key, entries)
                 continue
             }
             var seen = Set<String>()

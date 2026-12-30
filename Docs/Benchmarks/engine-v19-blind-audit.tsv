@@ -1,0 +1,8 @@
+file	group	rows	hits	missing	extra_4gram_probes	sha256
+v19/memory/pairs.tsv	train	4900000	3840	0	0	5cbe9cc68a447d9afc6abc78899526b526c0caeb609b0f6f058cb5286c5a64be
+v19/fusion/positions.tsv	train	436545	1990	0	0	6a9d60be62e1aa96e36c68041d396e8a3fe1de0dc975d6c2f28dc2bf906f5399
+v19/fusion/tasks.tsv	train	124000	730	0	0	e48614b2d50d4ba0abb7a9f48cbb16b3e96f0719ab6b63fb300f173f4fdf17c8
+v19/fusion/teacher.tsv	train	20000	144	0	0	3b72bd040f7739d074b7617987bf09eb8bfc08a3ae2c49c4f24b7e2e68da86c3
+v19/fusion/develop.tsv	history	29883	746	0	NA	91c00ad1f29fb56bfbe6ff6be6365ad6c6c6491b19e7496af3dbcc7f584bc444
+v13b/dev/data.tsv	history	29883	746	0	NA	8581ddd7a9e4bc20e9013974d022147f7ddd14360162f176037b0df4d8e9978c
+rank13/tasks.tsv	history	36192	358	0	NA	a321be4041a655148b2789c24f57dc43b9a6dffb7e19f34628a68405aad7d653

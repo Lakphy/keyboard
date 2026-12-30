@@ -65,6 +65,24 @@ public protocol ContextualConversionEngine: ConversionEngine {
     func predictions(after context: String, limit: Int) -> [String]
 }
 
+/// Optional per-composition workspace. A shared engine must never cache the
+/// active spelling, caret or contextual ranking for another text client.
+public protocol IncrementalConverter: AnyObject {
+    func convert(_ input: String, preceding: String, afterDeletion: Bool) -> Conversion
+    func reset()
+}
+
+/// Separate the short-lived spelling graph from a client's confirmed context.
+/// A full reset must still drop both, including any cached hidden states.
+public protocol ContextualIncrementalConverter: IncrementalConverter {
+    func resetSpelling()
+    func predictions(after context: String, limit: Int) -> [String]
+}
+
+public protocol IncrementalConversionEngine: ContextualConversionEngine {
+    func makeIncrementalConverter() -> any IncrementalConverter
+}
+
 /// Candidate ordering is shared by keyboard commands and the expanded panel.
 public enum CandidateCategory: Int, CaseIterable, Sendable {
     case frequency, radical, strokes, emoji, structure

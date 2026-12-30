@@ -3,6 +3,9 @@ import Foundation
 /// KBR1. Input feature and output word vectors share a directory, but are
 /// never interchangeable. A key group contains whole, verified readings only.
 struct InitialsIndex: Sendable {
+    let neural: NeuralRanker?
+    let grammar: InitialsGrammar?
+    let expert: ExpertRanker?
     private let file: Data
     private let directory: Int
     private let count: Int
@@ -23,6 +26,10 @@ struct InitialsIndex: Sendable {
         guard directory + 16 * count == start, (data.count - start).isMultiple(of: Self.stride)
         else { throw AssociationModel.Failure.corruptModel }
         file = data
+        let path = url.deletingLastPathComponent().appending(path: "neural.kbn")
+        neural = try? NeuralRanker(url: path)
+        expert = try? ExpertRanker(url: url.deletingLastPathComponent().appending(path: "expert.kbe"))
+        grammar = try? InitialsGrammar(url: url.deletingLastPathComponent().appending(path: "domains.kba"))
     }
 
     private func rows(_ key: UInt64, _ b: UnsafeRawBufferPointer) throws -> Range<Int>? {
@@ -131,6 +138,45 @@ struct InitialsIndex: Sendable {
         } catch { return [] }
     }
 
+    /// Several partial spellings can share a single context embedding.
+    /// The caller supplies packed 2–4 letter keys in priority order.
+    func readings(_ codes: some Collection<UInt64>, after context: String,
+                  wanted: Set<UInt64>? = nil) -> [Match] {
+        guard wanted?.isEmpty != true else { return [] }
+        // The large two-letter groups contain hundreds of homophones. A
+        // pair of bit tests skips most Set probes. Verify every survivor.
+        var starts: UInt64 = 0, ends: UInt64 = 0
+        if let wanted {
+            for key in wanted {
+                starts |= 1 << ((key >> 16) & 63)
+                ends |= 1 << (key & 63)
+            }
+        }
+        do {
+            return try file.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> [Match] in
+                guard let vector = try encode(context, bytes: bytes) else { return [] }
+                var result = [Match]()
+                for code in codes where code > 255 && code <= UInt32.max {
+                    guard let group = try rows(4 << 48 | code, bytes) else { continue }
+                    if result.isEmpty { result.reserveCapacity(wanted?.count ?? (group.count / Self.stride)) }
+                    for p in Swift.stride(from: group.lowerBound, to: group.upperBound, by: Self.stride) {
+                        let key = bytes.rankKey(p)
+                        if let wanted {
+                            guard ends & (1 << (key & 63)) != 0, starts & (1 << ((key >> 16) & 63)) != 0,
+                                  wanted.contains(key), !result.contains(where: { $0.word == key }) else { continue }
+                        }
+                        let frequency = bytes.rankLog(p + 8)
+                        let prior = bytes.rankLog(p + 10)
+                        let lift = vector.dot(bytes, p)
+                        result.append(Match(word: key, frequency: frequency, prior: prior, lift: lift))
+                        if result.count == wanted?.count { return result }
+                    }
+                }
+                return result
+            }
+        } catch { return [] }
+    }
+
     static func text(_ key: UInt64, length: Int) -> String? {
         guard (2...4).contains(length), key >> (length * 16) == 0 else { return nil }
         var text = ""
@@ -159,14 +205,15 @@ private extension UnsafeRawBufferPointer {
 }
 
 extension InitialsIndex {
-    func ranked(_ letters: [UInt8], after context: String, cues: [UInt64: Double],
-                semantic: [UInt64: Double], predicate: UInt64, model: AssociationModel,
-                minimumScore: Double?) -> [String] {
+    func shortlist(_ letters: [UInt8], after context: String, cues: [UInt64: Double],
+                   semantic: [UInt64: Double], predicate: UInt64,
+                   model: AssociationModel, expand: Bool = false) -> [InitialsRanker.Entry] {
+        let limit = expand ? InitialsGrammar.reserve : 9
         let group = matches(letters, after: context)
         let length = letters.count
         let history = AssociationModel.history(context)
-        var top = [(key: UInt64, score: Double)]()
-        top.reserveCapacity(10)
+        var top = [InitialsRanker.Entry]()
+        top.reserveCapacity(limit + 1)
         for term in group {
             let key = term.word
             let cue = cues[key] ?? 0
@@ -179,7 +226,7 @@ extension InitialsIndex {
             var score = Double(prior + 0.85 * term.lift) + evidence
             // Branch and bound. The residual is clamped to at most 1.8.
             // Skip random character-model reads once a word cannot place.
-            if top.count == 9 && score + 1.8 < top[8].score { continue }
+            if top.count == limit && score + 1.8 < top[limit - 1].score { continue }
             let intrinsic = model.gain(history: 0, next: key, length: length)
             var cross = model.gain(history: history, next: key, length: length) - intrinsic
             if predicate != 0 {
@@ -187,13 +234,16 @@ extension InitialsIndex {
                 cross = max(cross, min(7, verb - 0.5))
             }
             score += 0.225 * max(-2, min(8, cross))
-            guard top.count < 9 || score > top[8].score else { continue }
+            guard top.count < limit || score > top[limit - 1].score else { continue }
             let place = top.firstIndex { $0.score < score } ?? top.count
-            top.insert((key, score), at: place)
-            if top.count > 9 { top.removeLast() }
+            let entry = InitialsRanker.Entry(key: key, score: score, prior: term.prior,
+                                             lift: term.lift, link: Float(link), cue: Float(cue),
+                                             frequency: term.frequency, crossing: Float(cross),
+                                             intrinsic: Float(intrinsic))
+            top.insert(entry, at: place)
+            if top.count > limit { top.removeLast() }
         }
-        if let minimumScore, (top.first?.score ?? 0) < minimumScore { return [] }
-        return top.compactMap { Self.text($0.key, length: length) }
+        return top
     }
 }
 

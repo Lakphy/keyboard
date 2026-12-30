@@ -64,17 +64,9 @@ extension Lexicon {
         return choice.map { [$0] } ?? []
     }
 
-    /// Rerank a whole row of competing initials. No candidate is synthesized:
-    /// its complete spelling and syllable boundaries must exist in the index.
-    func rankInitials(_ letters: [UInt8], words: [Word], after context: String, history: UInt64,
-                      model: AssociationModel, minimumScore: Double? = nil,
-                      sentencePrior: (key: UInt64, weight: Double)? = nil) -> [String] {
-        let count = letters.count
-        let mask = (UInt64(1) << count) - 1
-        let length = min(count, 4)
-        let semantic = count <= 4 ? model.abbreviationEvidence(after: context) : [:]
-        let compounds = compoundEvidence(letters, history: history)
-        let predicate = AssociationModel.predicate(before: history, context: context)
+    // The offline ranker uses these same inputs and the same shortlist.
+    static func directHints(count: Int, history: UInt64, predicate: UInt64,
+                            model: AssociationModel) -> [String: Double] {
         let hints = model.suggestions(history, limit: 16)
         var direct = [String: Double]()
         for (i, hint) in hints.enumerated() where hint.text.utf8.count == 3 * count {
@@ -88,19 +80,56 @@ extension Lexicon {
                 direct[hint.text] = max(direct[hint.text] ?? 0, weight)
             }
         }
+        return direct
+    }
+
+    static func initialCues(direct: [String: Double], compounds: [String: Double],
+                            history: UInt64, predicate: UInt64,
+                            sentencePrior: (key: UInt64, weight: Double)? = nil) -> [UInt64: Double] {
+        var cues = [UInt64: Double]()
+        for (term, gain) in direct { cues[AssociationModel.history(term)] = gain }
+        for (term, gain) in compounds {
+            let key = AssociationModel.history(term)
+            cues[key] = max(cues[key] ?? 0, gain)
+        }
+        InitialsDomains.boost(&cues, history: history, predicate: predicate)
+        if let sentencePrior {
+            cues[sentencePrior.key, default: 0] += sentencePrior.weight
+        }
+        return cues
+    }
+
+    /// Rerank a whole row of competing initials. No candidate is synthesized:
+    /// its complete spelling and syllable boundaries must exist in the index.
+    func rankInitials(_ letters: [UInt8], words: [Word], after context: String, history: UInt64,
+                      model: AssociationModel, minimumScore: Double? = nil,
+                      sentencePrior: (key: UInt64, weight: Double)? = nil,
+                      cachedEvidence: [UInt64: Double]? = nil) -> [String] {
+        let count = letters.count
+        let mask = (UInt64(1) << count) - 1
+        let length = min(count, 4)
+        let semantic = count <= 4 ? (cachedEvidence ?? model.abbreviationEvidence(after: context)) : [:]
+        let compounds = compoundEvidence(letters, history: history)
+        let predicate = AssociationModel.predicate(before: history, context: context)
+        let direct = Self.directHints(count: count, history: history, predicate: predicate, model: model)
         if let index = model.initials, count <= 4 {
-            var cues = [UInt64: Double]()
-            for (term, gain) in direct { cues[AssociationModel.history(term)] = gain }
-            for (term, gain) in compounds {
-                let key = AssociationModel.history(term)
-                cues[key] = max(cues[key] ?? 0, gain)
+            let cues = Self.initialCues(direct: direct, compounds: compounds, history: history,
+                                        predicate: predicate, sentencePrior: sentencePrior)
+            let expand = minimumScore == nil && sentencePrior == nil && history >> 48 != 0
+                && index.grammar?.hasTopics == true
+            var top = index.shortlist(letters, after: context, cues: cues, semantic: semantic,
+                                      predicate: predicate, model: model, expand: expand)
+            if let minimumScore, (top.first?.score ?? 0) < minimumScore { return [] }
+            // Thresholded requests belong to the sentence decoder, a learned
+            // spelling or a competing single syllable. Keep their existing order.
+            if minimumScore == nil && sentencePrior == nil {
+                InitialsRanker.promote(&top, neural: index.neural, history: history, length: count)
+                index.grammar?.promote(&top, after: context, history: history, length: count)
+                if expand {
+                    index.grammar?.refine(&top, after: context, history: history, length: count, expert: index.expert)
+                }
             }
-            InitialsDomains.boost(&cues, history: history, predicate: predicate)
-            if let sentencePrior {
-                cues[sentencePrior.key, default: 0] += sentencePrior.weight
-            }
-            let row = index.ranked(letters, after: context, cues: cues, semantic: semantic,
-                                   predicate: predicate, model: model, minimumScore: minimumScore)
+            let row = top.compactMap { InitialsIndex.text($0.key, length: count) }
             if !row.isEmpty || minimumScore != nil { return row }
         }
         var top = [(text: String, score: Double)]()

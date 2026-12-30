@@ -19,6 +19,31 @@ private final class LayoutFixtureEngine: ConversionEngine {
 /// Exercise the row model and the same selection state used by InputSession
 /// without constructing an application, panel, input source or shared runtime.
 @MainActor struct CandidateLayoutTests {
+    @Test func onlyUntypedChineseSuffixIsDimmed() throws {
+        final class Fixture: ConversionEngine {
+            let language = "zh-Hans"
+            func accepts(_ character: Character, after input: String) -> Bool { true }
+            func convert(_ input: String) -> Conversion {
+                Conversion(markedText: input, candidates: [
+                    Candidate("技术", consumed: input.count),
+                    Candidate("计算机", consumed: input.count, isSupplementary: true),
+                    Candidate("json", consumed: input.count, isSupplementary: true)
+                ])
+            }
+        }
+        let c = Composition(engine: Fixture())
+        _ = c.handle(.character("j"))
+        _ = c.handle(.character("s"))
+        for _ in 0...1 {
+            let layout = CandidateLayout(session: c, available: 397, limit: 9, catalog: nil)
+            let cells = layout.rows.flatMap(\.cells)
+            #expect(cells.map(\.completionStart) == [nil, 2, nil])
+            #expect(cells.map(\.text) == ["技术", "计算机", "json"])
+            _ = c.handle(.toggleExpansion)
+        }
+        #expect(c.handle(.select(1)) == .commit("计算机"))
+    }
+
     private func compose(_ words: [String], expanded: Bool = false) -> Composition {
         let session = Composition(engine: LayoutFixtureEngine(words))
         #expect(session.handle(.character("k")) == .refresh)

@@ -44,6 +44,8 @@ let insertion = NSRange(location: NSNotFound, length: 0)
     }
     private var anchor: ContextAnchor?
     private var composingAfter: ContextAnchor?
+    private var pendingSelection: (code: String, text: String)?
+    private var reverseLearning: (() -> Void)?
     private var sensitiveSequence = false
     private var predictionTask: Task<Void, Never>?
     private var cadence = TypingCadence()
@@ -74,6 +76,9 @@ let insertion = NSRange(location: NSNotFound, length: 0)
         composition = pinyin
         panel = runtime.panel
         preferences = runtime.preferences
+        pinyin.onSelection = { [weak self] code, text in
+            self?.pendingSelection = (code, text)
+        }
     }
 
     func handle(_ event: NSEvent) -> Bool {
@@ -191,17 +196,26 @@ let insertion = NSRange(location: NSNotFound, length: 0)
     ]
 
     @discardableResult func send(_ key: InputKey, tab: Bool = false) -> Bool {
+        pendingSelection = nil
+        defer { pendingSelection = nil }
         if learningRevision != runtime.learningRevision || (composingAfter.map { $0.revision != panel.revision } ?? false) {
             clearContext()
             learningRevision = runtime.learningRevision
         }
-        let secure = (usage.recorder.enabled || preferences.learningEnabled) && client?.secureInput != false
+        let secure = (usage.recorder.enabled || preferences.learningEnabled || runtime.predictor != nil) && client?.secureInput != false
         usage.begin(composing: composition.isActive, continuing: anchor != nil, secure: secure || sensitiveSequence)
         if secure {
             clearContext()
             sensitiveSequence = true
         }
         pinyin.allowsSelectionLearning = !sensitiveSequence
+        // Backspace belongs to the document. Withdraw only the latest
+        // confirmation, at its original collapsed caret, without eating it.
+        if key == .backspace, reverseLearning != nil, preferences.learningEnabled,
+           !composition.isActive, isAtAnchor {
+            reverseLearning?()
+        }
+        reverseLearning = nil
         if anchor != nil, !composition.isActive, handlePrediction(key) { return true }
         if composition.isLiteral {
             composition.usePunctuation = !composition.isWordCompletion && preferences.chinesePunctuation
@@ -317,6 +331,8 @@ let insertion = NSRange(location: NSNotFound, length: 0)
     }
 
     private func clearContext() {
+        reverseLearning = nil
+        pendingSelection = nil
         usage.resetContext()
         composingAfter = nil
         sensitiveSequence = false
@@ -333,7 +349,7 @@ let insertion = NSRange(location: NSNotFound, length: 0)
     // the live marked span before the host replaces it. A prediction has no
     // marked text, so its collapsed insertion point must still be unchanged.
     private func confirmedOffset(in client: any TextClient, verifying: Bool) -> Int? {
-        guard preferences.learningEnabled || verifying, !sensitiveSequence else { return nil }
+        guard preferences.learningEnabled || runtime.predictor != nil || verifying, !sensitiveSequence else { return nil }
         let previous = composingAfter ?? anchor
         let revision = panel.revision
         let marked = client.markedSelection
@@ -351,12 +367,8 @@ let insertion = NSRange(location: NSNotFound, length: 0)
         return start
     }
 
-    private static let sensitiveTerms = [
-        "密码", "口令", "密钥", "私钥", "验证码", "助记词", "安全码", "身份证", "银行卡", "信用卡号", "手机号"
-    ]
-
     private static func isSensitive(_ text: String) -> Bool {
-        sensitiveTerms.contains { text.contains($0) }
+        LocalQwenRow.sensitive.contains { text.contains($0) }
     }
 
     private func remember(_ text: String, in client: any TextClient, after offset: Int?) {
@@ -366,7 +378,7 @@ let insertion = NSRange(location: NSNotFound, length: 0)
             return
         }
         let combined = pinyin.context + text
-        if sensitiveSequence || client.secureInput || (preferences.learningEnabled && Self.isSensitive(combined)) {
+        if sensitiveSequence || client.secureInput || ((preferences.learningEnabled || runtime.predictor != nil) && Self.isSensitive(combined)) {
             clearContext()
             sensitiveSequence = true
             return
@@ -378,19 +390,26 @@ let insertion = NSRange(location: NSNotFound, length: 0)
             clearContext()
             return
         }
-        if preferences.learningEnabled {
+        if preferences.learningEnabled || runtime.predictor != nil {
             guard let offset, range.location - text.utf16.count == offset else { clearContext(); return }
-            if !pinyin.context.isEmpty { engine.recordContinuation(after: pinyin.context, text: text) }
         }
-        pinyin.context = String(combined.suffix(12))
+        if preferences.learningEnabled {
+            let spelling = pendingSelection?.text == text ? pendingSelection?.code : nil
+            reverseLearning = engine.learnConfirmed(input: spelling, text: text, after: pinyin.context)
+        }
+        pinyin.context = String(combined.suffix(48))
         anchor = ContextAnchor(offset: range.location, revision: revision)
         guard preferences.showPredictions else { return }
         // Do no model lookup or caret geometry work during rapid typing.
         // Keep the normal commit animation and the new row from overlapping.
+        let display = ContinuousClock.now + .milliseconds(155)
+        let lead: Duration = runtime.predictor?.isReady == true && pinyin.context.utf16.count >= 4
+            ? .milliseconds(65) : .zero
+        predictionTask?.cancel()
         predictionTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(155))
+            do { try await Task.sleep(until: display - lead, clock: .continuous) } catch { return }
             guard !Task.isCancelled else { return }
-            self?.offerPredictions()
+            await self?.offerPredictions(at: display)
         }
     }
 
@@ -402,15 +421,40 @@ let insertion = NSRange(location: NSNotFound, length: 0)
             && self.anchor == anchor && panel.revision == anchor.revision
     }
 
-    private func offerPredictions() {
-        predictionTask = nil
+    private func offerPredictions(at display: ContinuousClock.Instant) async {
         guard let anchor, let client, !composition.isActive, preferences.showPredictions else { return }
         guard isAtAnchor else { clearContext(); return }
         let limit = preferences.automaticSizing ? 9 : preferences.pageSize
         let start = usage.active ? DispatchTime.now().uptimeNanoseconds : nil
-        let words = pinyin.predictions(after: pinyin.context, limit: limit)
+        var words = pinyin.predictions(after: pinyin.context, limit: limit)
         usage.measure(.prediction, start: start)
         guard !words.isEmpty else { usage.record(.predictionEmpty); return }
+        if let predictor = runtime.predictor {
+            if !predictor.isReady {
+                predictor.prewarm()
+            } else if ContinuousClock.now < display {
+                // A late prediction must never delay the first frame or replace
+                // a row that the user has already seen. This task owns its own
+                // cancellation and can be abandoned even if the GPU is stalled.
+                var enriched: [String]?
+                let scoring = Task { @MainActor [weak self, words, context = pinyin.context] in
+                    guard !Task.isCancelled, self?.anchor == anchor, self?.isAtAnchor == true,
+                          self?.runtime.predictor === predictor else { return }
+                    let remaining = ContinuousClock.now.duration(to: display)
+                    guard remaining > .milliseconds(15) else { return }
+                    let result = await predictor.predict(after: context, candidates: words, timeout: remaining)
+                    if !Task.isCancelled, !result.isEmpty, ContinuousClock.now < display {
+                        enriched = Array(result.prefix(limit))
+                    }
+                }
+                defer { scoring.cancel() }
+                do { try await Task.sleep(until: display, clock: .continuous) } catch { return }
+                if let enriched { words = enriched }
+                guard !Task.isCancelled, self.anchor == anchor, runtime.predictor === predictor,
+                      !composition.isActive, preferences.showPredictions, isAtAnchor else { return }
+            }
+        }
+        guard !Task.isCancelled, self.anchor == anchor, !composition.isActive, preferences.showPredictions else { return }
         let rect = client.caretRect
         guard Self.usableCaret(rect), let level, self.anchor == anchor, panel.revision == anchor.revision else { return }
         panel.showPredictions(for: self, words: words, at: rect, clientLevel: level, limit: limit) { [weak self] key in
@@ -431,7 +475,7 @@ let insertion = NSRange(location: NSNotFound, length: 0)
             predictionTask?.cancel()
             predictionTask = nil
             if panel.predictions(for: self) != nil { usage.resumedTyping() }
-            if preferences.learningEnabled || usage.comparing { composingAfter = anchor }
+            if preferences.learningEnabled || runtime.predictor != nil || usage.comparing { composingAfter = anchor }
             anchor = nil
             // The next spelling replaces the current row in the same panel.
             return false

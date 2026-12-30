@@ -21,6 +21,8 @@ Offline Pinyin correction is on by default. Type `diama` and press Space for 代
 
 You can mix full syllables and initials in one composition. For example, `shurufack` suggests 输入法词库. With learning enabled, keyboard stores up to four confirmed choices per spelling in plain text on this Mac and ranks them by frequency and recency. [Engine design](Docs/Engine-v6.md) · [Mixed Pinyin](Docs/Engine-v7.md) · [Initials, missing keys and next-word evaluation](Docs/Engine-v8.md) (in Chinese)
 
+After committing 我想去, try `bej` for 北京. After 学习, typing `js` can also suggest 计算机, with the extra character shown in a lighter color. With learning enabled, pressing Backspace immediately at the same insertion point withdraws that confirmation from learning. [Incremental decoding, ranking and independent benchmarks](Docs/Engine-v10.md) (in Chinese)
+
 | Key | Action |
 | --- | --- |
 | Space or 1–9 | Confirm the highlighted candidate or select by position in the current row |
@@ -31,7 +33,7 @@ You can mix full syllables and initials in one composition. For example, `shuruf
 
 Type one initial per syllable after a Chinese phrase. For example, `bj` can suggest 北京 after 想去 and 背景 after 桌面. After committing Chinese text, click a suggestion or press Tab to enter the suggestion row. Space, Return and number keys keep their usual behavior until you enter that row. The “上屏后显示联想词” setting hides the row without disabling contextual ranking. See [independent prediction benchmarks and replay protocol (中文)](Docs/Association-v5.md).
 
-The input method runs locally. The session keeps up to 12 recently committed Chinese characters in memory and clears them on cursor movement or loss of focus. Learning is off by default. With learning enabled, the app stores salted digests of short contexts and the selected continuation words in plain text. Personal phrases and learned preferences are stored separately under `~/Library/Application Support/keyboard/`.
+[Engine v19](Docs/Engine-v19.md) uses a compact context model for initials and retrieves whole words after a pause. [Local Qwen](Docs/Qwen-v19.md) is a separate, optional component. When enabled, a local helper receives up to 48 recently committed Chinese characters and multi-character suggestions over a private pipe. This option is off by default. The input method runs locally. The session keeps up to 48 recently committed Chinese characters in memory and clears them on cursor movement or loss of focus. Learning is off by default. When enabled, up to 256 contextual preference profiles live in memory and are discarded when learning is disabled, its records are cleared, or the process exits. With learning enabled, the app stores salted digests of short contexts and the selected continuation words in plain text. An additional [opt-in setting](Docs/Usage.md#个性化续词) also uses existing continuation records to rank familiar words and stores salted word digests and compressed topic vectors across launches. These topic profiles expire after 30 days without confirmation and are pruned on use. Personal phrases and learned preferences are stored separately under `~/Library/Application Support/keyboard/`.
 
 [Local diagnostics](Docs/Diagnostics.md) keep 14 days of aggregate counts and timings by default. You can disable them, export a numeric report or clear them in Settings. A separate, opt-in feature stores up to 100 pairs of short Chinese words in plain text for seven days when you choose an alternative. Turning it off deletes the examples. Exports exclude examples. No diagnostic data is uploaded.
 

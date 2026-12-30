@@ -229,9 +229,9 @@ struct WordLinkIndex: Sendable {
     func rerank(_ context: String, baseline: [String], limit: Int,
                 recent: ContinuationMemory.RecentWords? = nil,
                 signals: [UInt64: TopicIndex.Signal] = [:], protected: String? = nil,
-                familiarity: Double? = nil) -> [String] {
+                familiarity: Double? = nil, retrieved: [UInt64: Double]? = nil) -> [String] {
         guard limit > 0 else { return [] }
-        let scores = evidence(after: context)
+        let scores = retrieved ?? evidence(after: context)
         guard !signals.isEmpty else {
             return rerankSuffix(context, scores: scores, baseline: baseline, limit: limit, recent: recent)
         }

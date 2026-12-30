@@ -25,6 +25,9 @@ __pycache__/
 preferences.json
 learned.json
 continuations.json
+topic-profiles.json
+/LocalQwen/
+*.gguf
 Diagnostics/usage.json
 Diagnostics/choices.json
 keyboard-使用统计*.json

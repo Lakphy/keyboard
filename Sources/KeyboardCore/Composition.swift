@@ -14,22 +14,38 @@ public enum InputResult: Equatable, Sendable {
 /// A session belongs to exactly one text client. No IMK or view code lives here.
 public final class Composition {
     private let engine: any ConversionEngine
+    private let incremental: (any IncrementalConverter)?
     private let suggestions: (any CandidateMixing)?
     public let isWordCompletion: Bool
     public var pageSize: Int { didSet { pageSize = min(9, max(1, pageSize)) } }
     public var usePunctuation = true
     /// A client can suspend learning locally without mutating the shared engine.
     public var allowsSelectionLearning = true
+    /// A native host can defer learning until it has verified insertion.
+    public var onSelection: ((String, String) -> Void)?
     /// Lifetime is managed by the text session, across composition resets.
-    public var context = ""
+    public var context = "" {
+        didSet {
+            guard context != oldValue else { return }
+            if !context.isEmpty, let local = incremental as? any ContextualIncrementalConverter {
+                local.resetSpelling()
+            } else { incremental?.reset() }
+        }
+    }
 
     public func predictions(after context: String, limit: Int) -> [String] {
         guard limit > 0, !context.isEmpty,
               let predictor = engine as? any ContextualConversionEngine else { return [] }
+        if let local = incremental as? any ContextualIncrementalConverter {
+            return local.predictions(after: context, limit: limit)
+        }
         return predictor.predictions(after: context, limit: limit)
     }
 
     private func contextualConversion(_ code: String, afterDeletion: Bool = false) -> Conversion {
+        if let incremental {
+            return incremental.convert(code, preceding: context + prefix, afterDeletion: afterDeletion)
+        }
         if (!context.isEmpty || !selectedParts.isEmpty),
            let predictor = engine as? any ContextualConversionEngine {
             return predictor.convert(code, preceding: context + prefix, afterDeletion: afterDeletion)
@@ -163,11 +179,15 @@ public final class Composition {
     public init(engine: any ConversionEngine, pageSize: Int = 7, suggestions: (any CandidateMixing)? = nil) {
         self.suggestions = suggestions
         self.engine = engine
+        incremental = (engine as? any IncrementalConversionEngine)?.makeIncrementalConverter()
         isWordCompletion = engine.isWordCompletion
         self.pageSize = min(9, max(1, pageSize))
     }
 
     @discardableResult public func reset() -> InputResult {
+        if !context.isEmpty, let local = incremental as? any ContextualIncrementalConverter {
+            local.resetSpelling()
+        } else { incremental?.reset() }
         lastChoice = nil
         pendingPeriod = nil
         literalStart = nil
@@ -375,7 +395,8 @@ public final class Composition {
         let input = original
         if allowsSelectionLearning, !candidate.isSupplementary, !input.contains(where: \.isSpellingSeparator),
            !selectedParts.contains(where: \.verbatim) {
-            engine.recordSelection(input: input, text: final)
+            if let onSelection { onSelection(input, final) }
+            else { engine.recordSelection(input: input, text: final) }
         }
         return finish(final)
     }

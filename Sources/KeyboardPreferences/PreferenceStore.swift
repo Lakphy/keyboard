@@ -9,7 +9,9 @@ public final class PreferenceStore {
         var chinesePunctuation = true
         var correctionEnabled = true
         var showPredictions = true
+        var localQwenEnabled = false
         var learningEnabled = false
+        var persistTopics = false
         var diagnosticsEnabled = true
         var captureChoices = false
 
@@ -23,7 +25,9 @@ public final class PreferenceStore {
             chinesePunctuation = try values.decode(Bool.self, forKey: .chinesePunctuation)
             correctionEnabled = try values.decodeIfPresent(Bool.self, forKey: .correctionEnabled) ?? true
             showPredictions = try values.decodeIfPresent(Bool.self, forKey: .showPredictions) ?? true
+            localQwenEnabled = try values.decodeIfPresent(Bool.self, forKey: .localQwenEnabled) ?? false
             learningEnabled = try values.decode(Bool.self, forKey: .learningEnabled)
+            persistTopics = try values.decodeIfPresent(Bool.self, forKey: .persistTopics) ?? false
             if values.contains(.diagnosticsEnabled) {
                 diagnosticsEnabled = try values.decode(Bool.self, forKey: .diagnosticsEnabled)
             }
@@ -86,10 +90,27 @@ public final class PreferenceStore {
         set { set(\.showPredictions, newValue) }
     }
 
+    public var qwenAvailable = false
+
+    public var localQwenEnabled: Bool {
+        get { options.localQwenEnabled }
+        set { set(\.localQwenEnabled, newValue) }
+    }
+
     public var learningEnabled: Bool {
         get { options.learningEnabled }
         set { set(\.learningEnabled, newValue) }
     }
+
+    public var persistTopics: Bool {
+        get { options.persistTopics }
+        set {
+            guard options.learningEnabled || !newValue else { return }
+            set(\.persistTopics, newValue)
+        }
+    }
+
+    public func reportLearningError(_ message: String) { errorMessage = message }
 
     public var diagnosticsEnabled: Bool {
         get { options.diagnosticsEnabled }
@@ -157,12 +178,16 @@ public final class PreferenceStore {
         } catch {
             // Failed writes must never start collecting data. A request to
             // stop takes effect immediately, even on a read-only volume.
-            guard (options.diagnosticsEnabled && !updated.diagnosticsEnabled)
+            guard (options.localQwenEnabled && !updated.localQwenEnabled)
+                || (options.showPredictions && !updated.showPredictions)
+                || (options.learningEnabled && !updated.learningEnabled)
+                || (options.persistTopics && !updated.persistTopics)
+                || (options.diagnosticsEnabled && !updated.diagnosticsEnabled)
                 || (options.captureChoices && !updated.captureChoices) else {
                 errorMessage = "无法保存设置。\n\(error.localizedDescription)"
                 return
             }
-            errorMessage = "本次已停止对应的记录，但无法保存设置。下次启动时请重新确认。\n\(error.localizedDescription)"
+            errorMessage = "本次已停用对应功能，但无法保存设置。下次启动时请重新确认。\n\(error.localizedDescription)"
         }
         options = updated
         onChange?()

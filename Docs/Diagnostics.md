@@ -41,7 +41,7 @@ make compile
 
 JSON 结构版本为 `schema = 1`。`batches` 按本地日历日期 `day`、应用构建号 `build` 和排序模型代次 `model` 分组。比较版本时先分组，再把相应计数相加计算比例。未出现的计数记为零。
 
-本轮更新漏键纠错、简拼、续词和同码学习后使用 `model = 8`。第 5 至 7 代统计仍按原来的代次分组。可选的书面搭配表加载失败会计入 `missingWrittenLinks`，输入法仍可使用其他模型。
+本轮更新简拼、续词排序与个人偏好后使用 `model = 19`。新增 `missingInitialsExpert` 和 `missingWordMixer`，记录简拼专家或整词融合资源加载失败。缺失时保留前一层的候选。旧版统计仍按原来的代次分组。简拼语法表或续词排序器（含依赖的召回表）不可用时分别记录 `missingInitialsGrammar` 和 `missingContinuationScorer`，继续使用基础索引。可选的书面搭配表加载失败会计入 `missingWrittenLinks`，输入法仍可使用其他模型。
 
 - `totals.ranks` 使用 `输入类别.context` 或 `输入类别.isolated` 区分有无连续前文。数组依次为候选第 1 至第 9 项和第 10 项及以后，排名按整张候选表计算。首选占比用第一格除以整组总和，前五占比用前五格之和除以整组总和。
 - `initials2/3/4`、`longInitials` 分别指二、三、四、五个及以上首字母。`full` 全拼、`mixed` 混合简拼、`partial` 未拼完、`preferred` 个人偏好、`filtered` 分类或声调筛选、`stroke` 笔画、`english` 英文和 `other` 单列。分组依据引擎当前的切分和匹配类型，不能保证等于用户的主观意图。

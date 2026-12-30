@@ -50,6 +50,12 @@ keyboard 的内置拼音词库、汉字数据及二进制索引由下列开放�
 
 补充词条经频率和词内关联过滤、简繁归一、读音匹配、人工纠正及权重调整。向量表取 LCCC-base 训练集和上文同一批 100,000 篇百科文章，提取左文及词典内目标，进行对比训练、量化、按读音编组和聚类。续词排序的两组系数也用这两份训练流拟合。文档中的外部评测数据仅在本机用于研究，未随包分发，没有用于拟合或收词。
 
+### 本机神经排序与上下文模型
+
+`Data/Language/neural.kbn`、`context.kbc` 和 `Context.mlmodel`（安装时使用编译版 `Context.mlmodelc`）使用前述 LCCC-base 训练集、Common Voice 三份简体中文文本和中文维基百科文章。下文列出原始来源和各自许可。另附的 `fusion.kbf` 由同一批 LCCC-base 和百科训练流上的候选特征训练，特征使用上述语言模型和搭配索引。`domains.kba` 由同一批 LCCC-base、Common Voice 和百科训练流、前述结巴词典（MIT）的词频和词性生成，包含量化的条件分布、整词频率、词条索引及有向搭配。`recall.kby` 由前述 LCCC-base 和百科训练流生成，汇总切词后末词与相邻及跳字前文的计数，剔除低频组合后量化。结巴的版权和许可见下文。上述独立的模型数据按 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) 提供。项目代码的保留权利声明不限制这些模型数据的许可。
+
+[简拼排序器](Tools/Language/NeuralRank/)按整段划分，提取同一拼写下的候选列表，训练排序网络。[上下文模型](Tools/Language/Context/)训练因果注意力、单字预测与整词预测，合并查表参数并量化。应用中仅包含推理所需的字词索引和权重。训练不读取用户输入和诊断日志。评测语料与 Rime 测试程序均不随包分发。
+
 ### LCCC-base 1.0.0
 
 [THU-COAI 的数据集说明](https://huggingface.co/datasets/thu-coai/lccc/blob/9022ba27075f75c2f59d57d7fa5f42e8d1151aec/README.md)与 [CDial-GPT 的许可文件](https://github.com/thu-coai/CDial-GPT/blob/81064865221d3503251d633f3d0b651004c938a6/LICENSE)均列明 MIT License，Copyright (c) 2020 lemon234071。完整条款见本页 [MIT License](#mit-license)。
@@ -421,3 +427,69 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ```
+
+## keyboard v19 本地模型
+
+`memory.kbm` 与 `mix.kbj` 使用上文列出的 LCCC-base 与中文维基百科训练流，沿用「本机神经排序与上下文模型」中独立模型数据的署名与 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) 许可。融合层还使用下文扩展整词索引的特征及本机 [Qwen3-0.6B-Base](https://huggingface.co/Qwen/Qwen3-0.6B-Base) 生成的候选分数。可选的千问权重和 llama.cpp 运行库单独准备，未随应用分发。
+
+`expert.kbe` 由 [chinese-ime-lm](https://github.com/metasequoiaime/chinese-ime-lm) 的 25M 按键重排模型离线投影、蒸馏和量化得到。keyboard 使用前述 LCCC-base、Common Voice 中文文本 `cn.txt` 和项目拼音词表选取上下文、训练长前文投影，并修改了表示方式和推理实现。上游的 Apache License 2.0 全文见本文件，原始 NOTICE 和 model.json 亦随源码保留在 Tools/Language/Expert 中。
+
+Trained on the Chinese portion of C4 (ODC-BY, https://huggingface.co/datasets/allenai/c4), FineWeb-2 (cmn_Hani) (ODC-BY, https://huggingface.co/datasets/HuggingFaceFW/fineweb-2), LCCC (MIT, https://github.com/thu-coai/CDial-GPT) and synthetic one-sided chat messages written by DeepSeek deepseek-v4-pro for this project (neural/teacher/gen_chat.py) (DeepSeek Terms of Use, outputs assigned to the user and usable to train other models, https://cdn.deepseek.com/policies/en-US/deepseek-terms-of-use.html).
+
+```text
+chinese-ime-lm
+Copyright 2026 chinese-ime-lm contributors
+
+本产品包含由 chinese-ime-lm 项目开发的软件，以 Apache License 2.0 授权。
+
+————————————————————————————————————————
+
+模型权重的语料署名
+
+本仓库发布的模型权重使用以下语料训练。各语料的许可均要求署名随衍生成果传播；
+该署名同时写在权重文件的 safetensors `__metadata__` 头的 `attribution` 字段中，
+以保证它无法与权重分离。再分发权重时必须保留该字段。
+
+- C4 中文部分（ODC-BY）
+  https://huggingface.co/datasets/allenai/c4
+
+- LCCC（MIT）
+  https://github.com/thu-coai/CDial-GPT
+
+- FineWeb-2 中文（cmn_Hani）部分（ODC-BY）
+  https://huggingface.co/datasets/HuggingFaceFW/fineweb-2
+
+按键重排模型（`rerank-v1` 起，ORT 格式的 `lm_step.ort`）不是 safetensors，署名写在 ONNX 图的
+元数据 `attribution` 字段里（ORT 格式保留它），同一句话也写在随模型发布的 `model.json` 中。
+再分发时两处都必须保留。
+
+按键重排模型从 `rerank-v2` 起另用了合成数据：DeepSeek deepseek-v4-pro 为本项目生成的单人连发聊天（neural/teacher/gen_chat.py）。DeepSeek 使用条款把生成内容归用户，并允许用来训练其他模型，没有相同方式共享的义务。这部分在署名里标明是合成的。
+  https://cdn.deepseek.com/policies/en-US/deepseek-terms-of-use.html
+
+————————————————————————————————————————
+
+评测数据
+
+eval/quanpin-words-v1.tsv 中的用例派生自 MSIME 引擎的示例全拼词库，该词库以
+MIT 许可发布。
+
+eval/sentences-v1.tsv 为本项目原创。
+
+————————————————————————————————————————
+
+可选语料
+
+corpus/fetch.py 另外支持从以下来源构建语料。它们带有 share-alike 义务，
+本仓库发布的权重不使用这些来源；自行使用时请自行承担相应义务。
+
+- 中文维基百科（CC BY-SA 4.0）
+- MDN Web Docs 中文翻译（CC BY-SA 2.5）
+- Kubernetes 文档中文版（CC BY 4.0）
+- TensorFlow 文档中文版（Apache-2.0）
+```
+
+## v19 扩展整词索引 KBX1
+
+`Data/Language/expanded.kbx` 沿用上述 LCCC-base 1.0.0 训练集、中文维基百科贡献者的 100,000 篇文章、OpenCC TSCharacters 映射、项目拼音与口语词表以及首字母词表。各来源的署名、版本、许可和维基百科条目历史见上文。新增来源为 Xiaofeng Shi、Lulu Zhao、Hua Zhou、Donglin Hao 的 [IndustryCorpus: Multilingual Multi-Industry Pre-Training Data](https://huggingface.co/datasets/BAAI/IndustryCorpus/tree/55ffbb7efe6dc36b49e2a03874d2bdb1c7161051)（2024，BAAI）。数据集卡片标注 Apache License 2.0，许可全文见上文。网页原文仍受各自权利和条款约束。
+
+项目取中文情感、计算机、影视、科技、编程和人工智能六个分区的有限切片，清洗、简化、去重并分词，汇总前文和词表内 2 至 4 字词的重复共现，折扣、剪枝并量化。[构建文档](Docs/Expanded-v19.md)和[切片清单](Tools/Language/Expanded/industry.tsv)记录加工过程及输入指纹。仅发布独立的统计索引，按 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) 提供，不随包分发源网页、原始对话或逐条样本。该索引的许可不改变来源内容的既有权利。

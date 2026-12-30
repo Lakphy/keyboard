@@ -27,9 +27,11 @@ if [[ $build == yes ]]; then make verify; fi
 src=build/keyboard.app
 codesign --verify --strict "$src"
 cmp Packaging/Info.plist "$src/Contents/Info.plist" || fail 'Rebuild after changing Info.plist'
-for resource in Data/Language/contexts.kbl Data/Language/next.kbw Data/Language/links.kbt Data/Language/written.kbt Data/Language/topics.kbs Data/Language/initials.kbr Data/english.txt Data/characters.tsv Data/strokes.tsv build/pinyin.kbd THIRD_PARTY_NOTICES.md; do
+for resource in Data/Language/contexts.kbl Data/Language/next.kbw Data/Language/links.kbt Data/Language/written.kbt Data/Language/topics.kbs Data/Language/initials.kbr Data/Language/neural.kbn Data/Language/fusion.kbf Data/Language/recall.kby Data/Language/domains.kba Data/Language/memory.kbm Data/Language/expanded.kbx Data/Language/expert.kbe Data/Language/mix.kbj Data/Language/context.kbc Data/english.txt Data/characters.tsv Data/strokes.tsv build/pinyin.kbd THIRD_PARTY_NOTICES.md; do
     cmp "$resource" "$src/Contents/Resources/${resource##*/}" || fail 'Stale bundle resources'
 done
+
+diff -qr build/Context.mlmodelc "$src/Contents/Resources/Context.mlmodelc" || fail 'Stale Core ML model'
 
 mkdir -p dist
 work=$(mktemp -d "$PWD/dist/.release.XXXXXXXX")

@@ -11,6 +11,7 @@ struct CandidateLayout {
         let width: CGFloat
         let number: Int
         var detail: String?
+        var completionStart: Int?
     }
     struct Row: Identifiable {
         let id: Int
@@ -99,6 +100,13 @@ struct CandidateLayout {
 
     init(session: Composition, available: CGFloat, limit: Int, catalog: CharacterCatalog?) {
         let options = session.candidates
+        func split(_ option: Candidate) -> Int? {
+            guard option.isSupplementary, option.consumed > 0,
+                  option.text.utf8.count > 3 * option.consumed,
+                  option.text.unicodeScalars.allSatisfy({ $0.properties.isIdeographic })
+            else { return nil }
+            return option.consumed
+        }
         let width = min(max(1, available), Self.width)
         expanded = session.expanded
         isWordCompletion = session.isWordCompletion
@@ -126,7 +134,8 @@ struct CandidateLayout {
             for (index, option) in options.prefix(visibleLimit).enumerated() {
                 let size = min(capacity, Self.naturalWidth(option.text))
                 guard taken + size <= capacity else { break }
-                items.append(Cell(id: index, text: option.text, width: size, number: index + 1))
+                items.append(Cell(id: index, text: option.text, width: size, number: index + 1,
+                                  completionStart: split(option)))
                 taken += size
             }
             more = items.count < options.count
@@ -182,7 +191,8 @@ struct CandidateLayout {
             columns.append(used)
             let availableWidth = max(1, usable - CGFloat(used) * slotWidth)
             let cell = Cell(id: index, text: option.text, width: min(availableWidth, CGFloat(span) * slotWidth),
-                            number: cells.count + 1, detail: reading ? catalog?.readings(of: option.text) : nil)
+                            number: cells.count + 1, detail: reading ? catalog?.readings(of: option.text) : nil,
+                            completionStart: split(option))
             cells.append(cell)
             used += span
         }

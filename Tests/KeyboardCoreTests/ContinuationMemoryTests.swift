@@ -151,6 +151,29 @@ struct ContinuationMemoryTests {
         #expect(!FileManager.default.fileExists(atPath: file.path))
     }
 
+    @Test func undoAtCapacityRestoresPrunedSuffixesAndClockAcrossRestart() throws {
+        let memory = ContinuationMemory(url: file)
+        defer { memory.clear() }
+        for code in 0x4E00..<0x5600 {
+            memory.record(after: String(try #require(Unicode.Scalar(code))), text: "提交")
+        }
+        func snapshot() throws -> NSDictionary {
+            memory.flush()
+            return try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? NSDictionary)
+        }
+        let before = try snapshot()
+        let undo = try #require(memory.learn(after: "准备下班", text: "回家", reversible: true))
+        let trimmed = try snapshot()
+        let buckets = try #require(trimmed["histories"] as? NSDictionary)
+        #expect(buckets.count < 2_048)
+        undo()
+        let restored = try snapshot()
+        #expect(before.isEqual(restored))
+        let reopened = ContinuationMemory(url: file)
+        #expect(reopened.predictions(after: "准备下班", baseline: [], limit: 1).isEmpty)
+        #expect(reopened.predictions(after: "唿", baseline: [], limit: 1) == ["提交"])
+    }
+
     @Test func persistedHistoryIsBoundedAndDoesNotContainTheOriginalContext() throws {
         let memory = ContinuationMemory(url: file)
         defer { memory.clear() }

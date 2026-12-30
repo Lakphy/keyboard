@@ -123,6 +123,7 @@ public final class LearningStore: Sendable {
         var loaded = false
         var dirty = false
         var order: UInt64 = 0
+        var lastChange: UUID?
         var entries: [String: Entry] = [:]
 
         mutating func loadIfNeeded(_ url: URL) {
@@ -172,25 +173,43 @@ public final class LearningStore: Sendable {
 
     func preferred(for code: String) -> String? { ranked(for: code).first }
 
-    func record(input: String, text: String) {
-        guard Self.valid(input, text) else { return }
-        let schedule = state.withLock { state -> Bool in
-            guard state.active else { return false }
+    @discardableResult
+    func record(input: String, text: String) -> (() -> Void)? {
+        guard Self.valid(input, text) else { return nil }
+        let change = UUID()
+        typealias Eviction = (key: String, value: Entry)
+        let result = state.withLock { state -> (Entry?, Eviction?, Bool)? in
+            guard state.active else { return nil }
             state.loadIfNeeded(url)
+            let previous = state.entries[input]
+            state.lastChange = change
             state.order += 1
-            state.entries[input] = Entry(confirming: text, at: state.order, previous: state.entries[input])
-            if state.entries.count > Self.capacity,
-               let oldest = state.entries.min(by: { $0.value.order < $1.value.order }) {
-                state.entries.removeValue(forKey: oldest.key)
-            }
-            guard !state.dirty else { return false }
+            state.entries[input] = Entry(confirming: text, at: state.order, previous: previous)
+            let evicted = state.entries.count > Self.capacity
+                ? state.entries.min(by: { $0.value.order < $1.value.order }) : nil
+            if let evicted { state.entries.removeValue(forKey: evicted.key) }
+            let schedule = !state.dirty
             state.dirty = true
-            return true
+            return (previous, evicted, schedule)
         }
+        guard let (previous, evicted, schedule) = result else { return nil }
         // A queued write retains no snapshot. Rapid selections only mutate
         // one bucket, and clearing cannot resurrect a stale copy on disk.
         if schedule {
             writer.asyncAfter(deadline: .now() + .milliseconds(500)) { self.saveIfNeeded() }
+        }
+        return { [weak self] in
+            guard let self else { return }
+            let save = state.withLock { state in
+                guard state.active, state.lastChange == change else { return false }
+                state.lastChange = nil
+                state.order -= 1
+                state.entries[input] = previous
+                if let evicted { state.entries[evicted.key] = evicted.value }
+                state.dirty = true
+                return true
+            }
+            if save { writer.async { self.saveIfNeeded() } }
         }
     }
 

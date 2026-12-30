@@ -74,20 +74,98 @@ public struct PersonalDictionary: Sendable {
 public final class PinyinEngine: ContextualConversionEngine {
     public let language = "zh-Hans"
     private let lexicon: Lexicon
-    public var languageModel: AssociationModel?
+    private var modelRevision: UInt64 = 0
+    public var languageModel: AssociationModel? {
+        didSet { modelRevision &+= 1 }
+    }
 
-    public var continuationMemory: ContinuationMemory?
+    public var continuationMemory: ContinuationMemory? {
+        didSet { resetAdaptation() }
+    }
+    private var adaptation = OnlineAdaptation()
+    private var contextualModel: ContextModel?
+    private var continuationScorer: ContinuationScorer?
+    private var wordMixer: WordMixer?
+    public var hasWordMixer: Bool { hasContinuationScorer && wordMixer != nil }
+    public var hasContinuationScorer: Bool { contextualModel != nil && continuationScorer != nil }
+
+    private var profileFile: URL?
+    private var persistTopics = false
+
+    private func resetAdaptation() {
+        adaptation.flush()
+        if !learningEnabled || !persistTopics { continuationMemory?.dropFamiliarWords() }
+        adaptation = OnlineAdaptation(url: learningEnabled && persistTopics ? profileFile : nil,
+                                      model: contextualModel)
+    }
+
+    /// Registration alone never reads a profile. Both permissions are required.
+    public func configureAdaptation(file: URL, persist: Bool) throws {
+        guard profileFile != file || persistTopics != persist else { return }
+        let erase = persistTopics && !persist && profileFile == file
+        profileFile = file
+        persistTopics = persist
+        resetAdaptation()
+        if erase { try OnlineAdaptation.remove(at: file) }
+    }
+
+    public func clearAdaptation() throws {
+        try adaptation.clear()
+        if !(learningEnabled && persistTopics), let profileFile {
+            try OnlineAdaptation.remove(at: profileFile)
+        }
+    }
+
+    public func flushAdaptation() { adaptation.flush() }
+
+    @discardableResult
+    public func loadContextModel(in directory: URL) -> Bool {
+        contextualModel = try? ContextModel(directory: directory)
+        continuationScorer = try? ContinuationScorer(url: directory.appending(path: "fusion.kbf"))
+        wordMixer = hasContinuationScorer ? try? WordMixer(in: directory) : nil
+        resetAdaptation()
+        modelRevision &+= 1
+        return contextualModel != nil
+    }
 
     public func predictions(after context: String, limit: Int) -> [String] {
+        predictions(after: context, limit: limit, workspace: nil)
+    }
+
+    func predictions(after context: String, limit: Int, workspace: ContextWorkspace?) -> [String] {
         guard limit > 0 else { return [] }
         let history = AssociationModel.history(context)
         guard history != 0 else { return [] }
         let count = min(limit, 9)
         let local = learningEnabled ? continuationMemory : nil
+        let evidence = hasContinuationScorer && history >> 48 != 0 ? AssociationModel.Evidence() : nil
         let baseline = languageModel?.predictions(
-            history, after: context, limit: 9, recent: local?.recentWords()
+            history, after: context, limit: 9, recent: local?.recentWords(), evidence: evidence
         ) ?? []
-        let row = lexicon.continuations(after: context, baseline: baseline)
+        var row = lexicon.continuations(after: context, baseline: baseline)
+        if let contextualModel, history >> 48 != 0 {
+            let active = workspace ?? ContextWorkspace()
+            if let continuationScorer, let languageModel, row.count >= 2 {
+                let familiar = persistTopics ? local?.familiarWords() : nil
+                let choices = ContinuationFusion.choices(row, after: context, association: languageModel,
+                                                        model: contextualModel, workspace: active, evidence: evidence,
+                                                        recall: continuationScorer.recall, familiar: familiar)
+                let protected = baseline.first != row.first
+                continuationScorer.rerank(&row, choices: choices, protect: protected, familiar: familiar)
+                if let wordMixer, let evidence {
+                    let pool = WordMixer.pool(row, after: context, evidence: evidence, model: contextualModel,
+                                              workspace: active, language: languageModel, memory: wordMixer.memory,
+                                              expanded: wordMixer.expanded)
+                    let topics = learningEnabled && persistTopics
+                        ? adaptation.topicScores(for: pool.map(\.word), after: context, model: contextualModel) : [:]
+                    wordMixer.combine(&row, pool: pool, familiar: familiar, topics: topics,
+                                      protect: protected || (choices.first?.features[15] ?? 0) >= 2)
+                }
+            } else if context.utf8.count > 36 {
+                active.rerank(&row, after: context, model: contextualModel)
+            }
+        }
+        if learningEnabled { adaptation.rerank(&row, after: context, model: contextualModel) }
         if let local { return local.predictions(after: context, baseline: row, limit: count) }
         return count < row.count ? Array(row.prefix(count)) : row
     }
@@ -105,7 +183,10 @@ public final class PinyinEngine: ContextualConversionEngine {
     public var personal = PersonalDictionary()
     public var learningEnabled = false {
         didSet {
-            if learningEnabled != oldValue { learning?.setActive(learningEnabled) }
+            if learningEnabled != oldValue {
+                resetAdaptation()
+                learning?.setActive(learningEnabled)
+            }
         }
     }
     public var correctionEnabled = true
@@ -152,6 +233,18 @@ public final class PinyinEngine: ContextualConversionEngine {
 
     public func recordSelection(input: String, text: String) {
         if learningEnabled { learning?.record(input: input, text: text) }
+    }
+
+    /// Called only after a client confirms an insertion. The caller owns
+    /// the single-use reversal for this specific insertion point.
+    public func learnConfirmed(input: String?, text: String, after context: String) -> (() -> Void)? {
+        guard learningEnabled else { return nil }
+        let spelling = input.flatMap { learning?.record(input: $0, text: text) }
+        let continuation = context.isEmpty ? nil
+            : continuationMemory?.learn(after: context, text: text, reversible: true)
+        let feedback = adaptation.learn(text: text, after: context, model: contextualModel)
+        guard spelling != nil || continuation != nil || feedback != nil else { return nil }
+        return { spelling?(); continuation?(); feedback?() }
     }
 
     // Offer symbols only as alternatives to a matching word. They never
@@ -266,8 +359,8 @@ public final class PinyinEngine: ContextualConversionEngine {
     /// in the lexicon. Each suffix keeps its least expensive complete path.
     public func convert(_ input: String) -> Conversion { convert(input, preferComplete: false) }
 
-    private func convert(_ input: String, preferComplete: Bool, preceding: String = "",
-                         retryAfterDeletion: Bool = false) -> Conversion {
+    func convert(_ input: String, preferComplete: Bool, preceding: String = "",
+                 retryAfterDeletion: Bool = false, graph: SpellingGraph? = nil) -> Conversion {
         let history = AssociationModel.history(preceding)
         let empty = Conversion(markedText: input, candidates: [])
         guard !input.isEmpty, input.utf8.count <= 127 else { return empty }
@@ -296,6 +389,8 @@ public final class PinyinEngine: ContextualConversionEngine {
         let literalShortcuts = !personal.entries.isEmpty && typed != keys
         let n = keys.count
         guard n > 0 else { return empty }
+        let activeGraph = forced == 0 ? graph : nil
+        activeGraph?.update(keys)
         // Save cheap alternative boundaries, using the backwards costs as
         // lookahead for a second, left-to-right pass. No text is copied here.
         var edges = [[Edge]](repeating: [], count: languageModel != nil ? n : 0)
@@ -348,7 +443,11 @@ public final class PinyinEngine: ContextualConversionEngine {
                         }
                     }
                     if selected == nil {
-                        selected = lookup(key, hash, mask, limit, final, start == 0 && end < n, &matches)
+                        if let activeGraph, !final {
+                            selected = activeGraph.lookup(key, hash: hash, using: lookup, words: &matches)
+                        } else {
+                            selected = lookup(key, hash, mask, limit, final, start == 0 && end < n, &matches)
+                        }
                     }
                     guard let first = selected else { continue }
                     // A lone v is literal, not the beginning of a brand name
@@ -493,6 +592,7 @@ public final class PinyinEngine: ContextualConversionEngine {
                     }) {
                         eligible.append(word)
                     }
+                    adaptation.rerank(&eligible, after: preceding, model: contextualModel)
                     memory.prioritize(&eligible, after: preceding)
                 }
                 if let first = eligible.first { add(first, n) }
@@ -517,12 +617,16 @@ public final class PinyinEngine: ContextualConversionEngine {
                 // syllables. A strong word competes only before any deletion.
                 let retroflex = n == 2 && keys[1] == 104 && [99, 115, 122].contains(keys[0])
                 if !exact && pure {
-                    initials = lexicon.rankInitials(keys, words: full, after: preceding, history: history, model: model)
+                    let cached = n <= 4 ? activeGraph?.evidence(after: preceding, model: model, version: modelRevision) : nil
+                    initials = lexicon.rankInitials(keys, words: full, after: preceding, history: history,
+                                                   model: model, cachedEvidence: cached)
                 } else if !preferComplete, model.initials != nil, n <= 4, keys == typed,
                           head.text.utf8.first.map({ $0 >= 128 }) == true {
                     if !exact && (retroflex || (n >= 3 && head.match != .exact)) {
                         let list = lexicon.rankInitials(keys, words: full, after: preceding, history: history,
-                                                       model: model, minimumScore: retroflex ? 12 : 4)
+                                                       model: model, minimumScore: retroflex ? 12 : 4,
+                                                       cachedEvidence: activeGraph?.evidence(
+                                                           after: preceding, model: model, version: modelRevision))
                         if retroflex { initials = Array(list.prefix(3)) }
                         else { secondaryInitials = Array(list.prefix(2)) }
                     } else if exact && n == 2 && head.boundaries == 1 {
@@ -535,13 +639,22 @@ public final class PinyinEngine: ContextualConversionEngine {
             }
             let memory = learningEnabled && !preferComplete && !retryAfterDeletion && forced == 0
                 ? continuationMemory : nil
+            if persistTopics, !initials.isEmpty, let memory, let index = model.initials,
+               typed == keys, (2...4).contains(n) {
+                let familiar = memory.familiarWords()
+                if !familiar.isEmpty {
+                    promoteFamiliar(&initials, keys: keys, after: preceding, index: index, familiar: familiar)
+                }
+            }
             memory?.prioritize(&initials, after: preceding)
             if let first = initials.first {
                 add(first, n)
             } else {
                 let decoder = SentenceDecoder(lexicon: lexicon, model: model, memory: memory)
+                activeGraph?.beginSentence(after: preceding, version: modelRevision)
                 rescored = decoder.decode(edges: edges, routes: routes, keys: keys, history: history,
-                                          preceding: preceding, expandTail: !preferComplete && !retryAfterDeletion && forced == 0)
+                                          preceding: preceding, expandTail: !preferComplete && !retryAfterDeletion && forced == 0,
+                                          graph: activeGraph)
                 if let best = rescored.first { add(best.text, n) }
             }
         }
@@ -582,7 +695,8 @@ public final class PinyinEngine: ContextualConversionEngine {
                let alternate = alternatives(routes, keys: keys, preferComplete: preferComplete).first {
                 add(alternate, n)
             }
-            for item in rescored.dropFirst().prefix(4) where item.cost <= winner.cost + 8 {
+            let extra = !winner.complete && n >= 7 && !preferComplete && !retryAfterDeletion && forced == 0
+            for item in rescored.dropFirst().prefix(extra ? 7 : 4) where item.cost <= winner.cost + 8 {
                 add(item.text, n)
             }
         }
@@ -603,6 +717,15 @@ public final class PinyinEngine: ContextualConversionEngine {
         if result.count < 4 {
             for text in alternatives(routes, keys: keys, preferComplete: preferComplete) { add(text, n) }
         }
+        // For a complete sentence, retain direct dictionary alternatives
+        // before filling any remaining first-page space with homophones.
+        if n >= 7, result.count < 9, !preferComplete, !retryAfterDeletion, forced == 0,
+           let winner = rescored.first, winner.complete, winner.mask.nonzeroBitCount >= 4 {
+            for item in rescored.dropFirst(5).prefix(3) where item.cost <= winner.cost + 8 {
+                add(item.text, n)
+                if result.count == 9 { break }
+            }
+        }
         let hasExact = full.contains { $0.match == .exact }
         if !hasExact {
             if full.first?.match == .partial, let abbreviation = full.first(where: { $0.match == .short }) {
@@ -613,7 +736,7 @@ public final class PinyinEngine: ContextualConversionEngine {
         }
         // The page-one correction must stop at a syllable boundary. "xia"
         // remains available later, without displacing "西安" for "xian".
-        let segmentation = (initials.isEmpty ? (rescored.first?.mask ?? routes[0]?.mask ?? 0)
+        var segmentation = (initials.isEmpty ? (rescored.first?.mask ?? routes[0]?.mask ?? 0)
                             : (UInt64(1) << n) - 1) | forced
         for (end, words) in shorter.reversed() where words.first?.match == .exact {
             if routes[0] != nil && segmentation & (1 << end) == 0 { continue }
@@ -649,18 +772,6 @@ public final class PinyinEngine: ContextualConversionEngine {
         for (end, words) in shorter.reversed() {
             for item in words where item.match == .exact { add(item.text, end) }
         }
-        var marked: [UInt8] = []
-        marked.reserveCapacity(input.utf8.count + segmentation.nonzeroBitCount)
-        // Multiple apostrophes impose one boundary but each occupies a
-        // position in the marked text, including after the final syllable.
-        var letter = 0
-        for byte in input.utf8 {
-            if byte != 39 {
-                if letter > 0 && segmentation & (1 << letter) != 0 { marked.append(32) }
-                letter += 1
-            }
-            marked.append(byte)
-        }
         // The cheapest path may join several words. Protect both a complete
         // dictionary reading and a sentence made entirely of full readings.
         func spellsSentence() -> Bool {
@@ -671,7 +782,7 @@ public final class PinyinEngine: ContextualConversionEngine {
             }
             return true
         }
-        let match: Conversion.Match
+        var match: Conversion.Match
         if learned != nil || personalized {
             match = .preferred
         } else if !initials.isEmpty {
@@ -692,18 +803,89 @@ public final class PinyinEngine: ContextualConversionEngine {
         }
         // The primary spelling still owns caret movement, Return, filters
         // and the English mixer's protection policy. Correct candidates only.
+        var choices = WeightedReadings(count: n)
         if correctionEnabled, !preferComplete, !retryAfterDeletion, forced == 0,
            !personalized, learned == nil, initials.isEmpty, secondaryInitials.isEmpty,
            (4...32).contains(n) {
-            addCorrections(to: &result, keys: keys, routes: routes, full: full, match: match, history: history)
+            collectCorrections(row: result, keys: keys, routes: routes, full: full, match: match,
+                               history: history, choices: &choices)
+        }
+        if history != 0, !preferComplete, !retryAfterDeletion, forced == 0,
+           (2...5).contains(n), match != .preferred, match != .literalPrefix,
+           typed == keys, !result.isEmpty, let model = languageModel {
+            collectPredictions(keys, lexicon: lexicon, context: preceding, history: history,
+                               model: model, match: match, row: result, choices: &choices)
+        }
+        if let mask = choices.resolve(&result, beam: rescored) {
+            segmentation = mask
+            match = .abbreviated
+        }
+        // Only compare complete, equal-length alternatives for ambiguous input.
+        // The explicit dictionary, learned shortcuts and literal spellings win.
+        if history != 0, !preferComplete, !retryAfterDeletion, forced == 0,
+           !personalized, learned == nil, match == .abbreviated, typed == keys, (2...5).contains(n) {
+            if let contextualModel, preceding.utf8.count >= 12 {
+                (activeGraph?.longContext ?? ContextWorkspace()).rerank(&result, length: n, after: preceding,
+                                                                          model: contextualModel)
+            }
+            if learningEnabled { adaptation.rerank(&result, length: n, after: preceding, model: contextualModel) }
+        }
+        var marked: [UInt8] = []
+        marked.reserveCapacity(input.utf8.count + segmentation.nonzeroBitCount)
+        // Multiple apostrophes impose one boundary but each occupies a
+        // position in the marked text, including after the final syllable.
+        var letter = 0
+        for byte in input.utf8 {
+            if byte != 39 {
+                if letter > 0 && segmentation & (1 << letter) != 0 { marked.append(32) }
+                letter += 1
+            }
+            marked.append(byte)
         }
         return Conversion(markedText: String(decoding: marked, as: UTF8.self), candidates: result, match: match)
     }
 }
 
 private extension PinyinEngine {
-    private func addCorrections(to result: inout [Candidate], keys: [UInt8], routes: [Route?], full: [Word],
-                                match: Conversion.Match, history: UInt64) {
+    /// Score only independently verified, same-length dictionary readings.
+    /// A stored phrase cannot invent a pronunciation or preempt a shortcut.
+    private func promoteFamiliar(_ row: inout [String], keys: [UInt8], after context: String,
+                                 index: InitialsIndex, familiar: ContinuationMemory.Familiar) {
+        let wanted = familiar.keys(length: keys.count)
+        guard !wanted.isEmpty else { return }
+        let code = keys.reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        let verified = index.readings([code], after: context, wanted: wanted)
+        let matches = verified.compactMap { InitialsIndex.text($0.word, length: keys.count) }
+        let topics = adaptation.topicScores(for: matches, after: context, model: contextualModel)
+        var best: (word: String, gain: Float, target: Int)?
+        for reading in verified {
+            guard let word = InitialsIndex.text(reading.word, length: keys.count), !context.hasSuffix(word) else { continue }
+            if word == row.first { return }
+            let previous = row.firstIndex(of: word) ?? row.count
+            let strength = familiar.strength(reading.word)
+            let bonus = familiar.boost(reading.word, mentioned: context.contains(word))
+            let topic = topics[word] ?? 0
+            let gain = max(bonus, topic) + min(0.8, max(-0.5, reading.lift * 0.16)) - 0.065 * Float(previous)
+            let target: Int
+            if strength >= 1.45 && gain >= 1.30 && (previous < 5 || topic >= 2.4) {
+                target = 0
+            } else if gain >= 0.72 {
+                target = 1
+            } else if gain >= 0.16 {
+                target = 4
+            } else if strength > 0.6 && reading.lift >= -1 {
+                target = 7
+            } else { continue }
+            guard (target < previous), gain > (best?.gain ?? -.infinity) else { continue }
+            best = (word, gain, target)
+        }
+        guard let best else { return }
+        row.removeAll { $0 == best.word }
+        row.insert(best.word, at: min(row.count, best.target))
+    }
+
+    private func collectCorrections(row result: [Candidate], keys: [UInt8], routes: [Route?], full: [Word],
+                                    match: Conversion.Match, history: UInt64, choices: inout WeightedReadings) {
         let n = keys.count
         guard keys.contains(where: { "aeiouv".utf8.contains($0) }) else { return }
         // Exact words keep their order. For rare readings only, allow a
@@ -718,23 +900,23 @@ private extension PinyinEngine {
             guard protected < 5 else { return }
             // Only use spare slots when extending the previous correction
             // policy. Preserve complete readings at both visible cutoffs.
-            func hasRoom() -> Bool {
-                (result.count < 5 || result[4].consumed < n) &&
-                (result.count < 9 || result[8].consumed < n)
+            func hasRoom(for additional: Int = 1) -> Bool {
+                (result.count <= 5 - additional || result[5 - additional].consumed < n) &&
+                (result.count <= 9 - additional || result[9 - additional].consumed < n)
             }
             let short = n == 4
             if short && !hasRoom() { return }
             let hits = lexicon.corrections(keys[...], history: history, model: languageModel, omissionsOnly: short)
             let floor = max(500, 4 * exact.frequency)
             if let best = hits.first, best.frequency >= floor {
-                insertCorrection(best.text, at: max(3, protected), into: &result, count: n)
+                choices.repair(best, floor: max(3, protected))
             }
             // A missing letter can yield another word. Let a second plausible
             // repair fill a partial slot, never displace a complete reading.
-            if hasRoom(), let best = hits.first,
+            if hasRoom(for: 2), let best = hits.first,
                let other = hits.dropFirst().first, other.edit == .missing, other.frequency >= floor,
                best.score - other.score < 1.5 {
-                insertCorrection(other.text, at: 4, into: &result, count: n)
+                choices.repair(other, floor: 4)
             }
             return
         }
@@ -766,7 +948,7 @@ private extension PinyinEngine {
                first.competes(with: reading) {
                 let override = first.supported(over: reading, history: history, model: languageModel)
                 let fallback = result.dropFirst().first?.consumed == n ? 2 : 1
-                insertCorrection(first.text, at: override ? 0 : fallback, into: &result, count: n)
+                choices.repair(first, floor: override ? 0 : fallback)
                 return
             }
             let strongEdit = first.edit == .swap || first.edit == .repeated
@@ -782,12 +964,13 @@ private extension PinyinEngine {
             let promote = confident && !protectsReading && (usual || (full.isEmpty &&
                 first.repairsOmission(against: result.first, complete: complete, literal: match == .literalPrefix,
                                       history: history, model: languageModel)))
-            insertCorrection(first.text, at: promote ? 0 : protectsReading || complete ? 2 : 1, into: &result, count: n)
+            choices.repair(first, floor: promote ? 0 : protectsReading || complete ? 2 : 1,
+                           threshold: usual ? (strongEdit ? 6.6 : 7.1) : 5)
             // When the best repair is already a selectable prefix, keep its
             // consumed length and don't push it off the row with a weaker hit.
             if corrections.count > 1 && !protectsReading,
                !result.prefix(5).contains(where: { $0.consumed < n && $0.text == first.text }) {
-                insertCorrection(corrections[1].text, at: 4, into: &result, count: n)
+                choices.repair(corrections[1], floor: 4)
             }
             return
         }
@@ -803,7 +986,7 @@ private extension PinyinEngine {
             prefix += word.text
             if let tail = routes[start], tail.end == n, tail.head?.match == .exact { continue }
             let hits = lexicon.corrections(keys[start...], history: AssociationModel.history(prefix), model: languageModel)
-            if repairSpan(hits, prefix: prefix, suffix: "", complete: complete, into: &result, count: n) { return }
+            repairSpan(hits, prefix: prefix, suffix: "", complete: complete, choices: &choices)
         }
         // Also recognize a mistyped first word followed by an intact ending.
         // Prefer a multi-syllable ending to a single ambiguous last character.
@@ -814,26 +997,19 @@ private extension PinyinEngine {
             if probes >= 2 { break }
             probes += 1
             let hits = lexicon.corrections(keys[..<split], history: history, model: languageModel)
-            if repairSpan(hits, prefix: "", suffix: tail.text, complete: complete, into: &result, count: n) { return }
+            repairSpan(hits, prefix: "", suffix: tail.text, complete: complete, choices: &choices)
         }
     }
 
     private func repairSpan(_ hits: [Lexicon.Correction], prefix: String, suffix: String,
-                            complete: Bool, into result: inout [Candidate], count: Int) -> Bool {
-        guard let first = hits.first, first.score >= 8 else { return false }
+                            complete: Bool, choices: inout WeightedReadings) {
+        guard let first = hits.first, first.score >= 8 else { return }
         let strong = first.edit == .swap || first.edit == .repeated
-        if complete && !strong { return false }
-        let promote = first.score >= (strong ? 9 : 10) && (hits.count == 1 || first.score - hits[1].score > 1)
-        insertCorrection(prefix + first.text + suffix, at: promote ? 0 : 2, into: &result, count: count)
-        return true
-    }
-
-    private func insertCorrection(_ text: String, at index: Int, into result: inout [Candidate], count: Int) {
-        if let existing = result.firstIndex(where: { $0.text == text }) {
-            if existing <= index || result[existing].consumed != count { return }
-            result.remove(at: existing)
-        }
-        result.insert(Candidate(text, consumed: count), at: min(index, result.count))
+        if complete && !strong { return }
+        let threshold = strong ? 9.0 : 10.0
+        let confident = hits.count == 1 || first.score - hits[1].score > 1
+        choices.repair(first, floor: confident && first.score >= threshold ? 0 : 2,
+                       threshold: threshold, prefix: prefix, suffix: suffix)
     }
 }
 

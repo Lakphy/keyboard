@@ -21,7 +21,7 @@ struct SentenceDecoder {
         var head: Word
     }
 
-    struct Hypothesis {
+    struct Hypothesis: Equatable {
         var text: String
         var history: UInt64
         var cost: Double
@@ -30,13 +30,31 @@ struct SentenceDecoder {
         var lastStart: Int = 0
     }
 
+    // The anchor has zero relative suffix cost. For a nonterminal anchor,
+    // these are all inputs to the forward score apart from the unchanged
+    // key bytes and model/context checked by SpellingGraph. Other branches
+    // depend on the *new* suffix and are always relaxed again.
+    struct Anchor: Equatable {
+        let start: Int
+        let word: String
+        let frequency: UInt32
+        let boundaries: UInt64
+        let match: Word.Match
+        let wholeWords: Bool
+        let interleaved: Bool
+        let shortAlternates: Bool
+        let lexicalHints: Bool
+        let usesLinks: Bool
+        let width: Int
+        let incoming: [Hypothesis]
+    }
+
     /// A bounded beam over viable segmentations and homophones. Edge costs
     /// are expressed relative to the cheapest suffix at the same byte offset.
     /// Thus a partial path and a longer one can compete on the same scale.
     func decode(edges: [[Edge]], routes: [Route?], keys: [UInt8], history: UInt64,
-                preceding: String, expandTail: Bool) -> [Hypothesis] {
+                preceding: String, expandTail: Bool, graph: SpellingGraph? = nil) -> [Hypothesis] {
         let n = keys.count
-        let width = n <= 24 ? 8 : 5
         let allowShortAlternates = n > 4
         var beam = [[Hypothesis]](repeating: [], count: n + 1)
         beam[0] = [Hypothesis(text: "", history: history == 0 ? AssociationModel.beginning : history, cost: 0, mask: 0, complete: true)]
@@ -51,14 +69,32 @@ struct SentenceDecoder {
                   head.boundaries != 1 else { wholeWords = false; break }
             cursor = route.end
         }
+        // Several separated initials make the common local choice much
+        // less reliable than the surrounding words. Allow extra word breaks
+        // without changing the syllables, requested separators or span.
+        let interleaved = expandTail && !single && (7...24).contains(n)
+            && hasMixedRuns(keys, routes[0]?.mask ?? 0)
+        let width = n > 24 ? 5 : (interleaved ? 10 : 8)
         for start in 0..<n where !beam[start].isEmpty {
             guard let route = routes[start], let anchor = route.head else { return [] }
             // Histories are ordered by cost. Keep the beam broad where
             // ambiguous, but avoid scoring unlikely tails at every edge.
-            let ceiling = beam[start][0].cost + 6.5
+            let frontier = beam[start]
+            let gap = frontier.count > 1 ? frontier[1].cost - frontier[0].cost : .infinity
+            // Spend the extra histories only where two paths are close.
+            // Long strings retain their hard bound even in a tie.
+            let ambiguous = gap < 1.5 && (interleaved || anchor.match != .exact)
+            let confident = gap >= 4.5 && wholeWords && anchor.frequency >= 4_000
+            let active = confident ? min(6, width) : (ambiguous ? width : min(8, width))
+            let ceiling = frontier[0].cost + (ambiguous ? 7.5 : 6.5)
             let viable = edges[start].filter { edge in
                 if edge.end == route.end { return true }
                 guard !single else { return false }
+                if interleaved, edge.cost - route.cost <= 12, edge.head.match == .short,
+                   edge.head.frequency >= 100, let right = routes[edge.end],
+                   (edge.head.boundaries << start) | right.mask == route.mask {
+                    return true
+                }
                 if edge.head.match == .partial && edge.head.boundaries == 1 && anchor.match == .short {
                     return edge.cost - route.cost <= 11
                 }
@@ -79,13 +115,39 @@ struct SentenceDecoder {
             // Near the front of the beam use whole-word collocations as
             // extra evidence, including when the leading reading is ambiguous.
             // Never promote an unseen spelling or change the consumed bytes.
-            let links = start > 0 && viable.contains(where: { $0.head.boundaries != 1 })
-                ? beam[start].prefix(3).map { model.suggestions($0.history, limit: 8, curatedOnly: true) } : []
+            var keyToSave: Anchor?
+            var skipAnchor = false
+            let usesLinks = start > 0 && viable.contains(where: { $0.head.boundaries != 1 })
+            if let graph, route.end < n, viable.first?.end == route.end,
+               viable.first?.cost == route.cost, !viable.dropFirst().contains(where: { $0.end == route.end }),
+               beam[route.end].isEmpty {
+                let key = Anchor(start: start, word: anchor.text, frequency: anchor.frequency,
+                                 boundaries: anchor.boundaries, match: anchor.match,
+                                 wholeWords: wholeWords, interleaved: interleaved,
+                                 shortAlternates: allowShortAlternates, lexicalHints: n > 9,
+                                 usesLinks: usesLinks, width: width, incoming: frontier)
+                if let paths = graph.paths(endingAt: route.end, key: key) {
+                    beam[route.end] = paths
+                    if viable.count == 1 { continue }
+                    skipAnchor = true
+                } else {
+                    keyToSave = key
+                }
+            }
+            let links = usesLinks
+                ? frontier.prefix(3).map { model.suggestions($0.history, limit: 8, curatedOnly: true) } : []
             for edge in viable.prefix(3) {
+                if skipAnchor && edge.end == route.end { continue }
                 let head = edge.head
                 let key = keys[start..<edge.end]
                 let stem = head.match == .partial && head.boundaries == 1
-                let limit = start == 0 && history != 0 ? 48 : (stem && allowShortAlternates ? 24 : 14)
+                // Extra word breaks share the same three-edge budget as
+                // ordinary paths. Score fewer weak readings per branch.
+                let limit: Int
+                if interleaved && head.match == .short && edge.end != route.end { limit = 5 }
+                else if start == 0 && history != 0 { limit = 48 }
+                else if stem && allowShortAlternates { limit = interleaved ? 16 : 24 }
+                else { limit = 14 }
                 let options = lexicon.matches(key, hash: key.reduce(Lexicon.seed, Lexicon.step),
                     boundaries: head.boundaries, limit: limit, isFinal: edge.end == n || stem)
                 // A user word anywhere on the preferred path is authoritative.
@@ -130,10 +192,13 @@ struct SentenceDecoder {
                     let charPrior = model.prior(prefix, length: length)
                     let background = charPrior * 0.8 - Double(length) * 5.1
                     let lexical: Double
-                    if word.match == .short { lexical = 0.45 }
+                    // Multiple abbreviated words supply less phonetic
+                    // evidence. Give frequent readings a stronger prior.
+                    if interleaved && word.match != .exact { lexical = 0.75 }
+                    else if word.match == .short { lexical = 0.45 }
                     else if compound && bonus == 0 { lexical = 0.55 }
                     else { lexical = strong && bonus == 0 ? 0.75 : 0.32 }
-                    var cost = delta * 0.31 + prior * lexical - background - bonus
+                    var cost = delta * (interleaved ? 0.45 : 0.31) + prior * lexical - background - bonus
                     let lift = (word.match == .short ? 0.58 : 0.38) * max(-3, min(7, lexicalHints?[prefix] ?? 0))
                     // Subtract part of the phrase's context-free likelihood
                     // from its contextual score. This cancels the bias toward
@@ -169,12 +234,24 @@ struct SentenceDecoder {
                     if ending > 0 && size >= 3 {
                         cost -= ending * model.gain(history: suffix, next: AssociationModel.ending, length: 1)
                     }
-                    for (offset, step) in beam[start].enumerated() {
+                    // Several close hypotheses often share the same last
+                    // characters. The four-gram table cannot distinguish
+                    // earlier text, so reuse a neighboring exact lookup.
+                    var transitionCache: (key: UInt64, score: Double)?
+                    var endingCache: (key: UInt64, score: Double)?
+                    for (offset, step) in frontier.enumerated() {
                         // A stem can match many syllables. Explore its lower
                         // frequency alternatives only on the leading paths.
-                        if step.cost > ceiling || (novel && word.match == .partial && offset >= 2) { break }
+                        if offset >= active || step.cost > ceiling || (novel && word.match == .partial && offset >= 2) { break }
                         let nextHistory = (step.history << (16 * size)) | suffix
-                        var transition = model.gain(history: step.history, next: prefix, length: length)
+                        let context = step.history & 0xffff_ffff_ffff
+                        var transition: Double
+                        if let hit = transitionCache, hit.key == context {
+                            transition = hit.score
+                        } else {
+                            transition = model.gain(history: step.history, next: prefix, length: length)
+                            transitionCache = (context, transition)
+                        }
                         // Only reuse a word-vector score for paths with the
                         // same immediate context as the one that produced it.
                         if lift != 0 && UInt32(truncatingIfNeeded: step.history) == UInt32(truncatingIfNeeded: beam[start][0].history) {
@@ -185,7 +262,14 @@ struct SentenceDecoder {
                             transition += pair.source == 3 ? 4.2 : 2.5
                         }
                         if ending > 0 && size < 3 {
-                            transition += ending * model.gain(history: nextHistory, next: AssociationModel.ending, length: 1)
+                            let endingContext = nextHistory & 0xffff_ffff_ffff
+                            if let hit = endingCache, hit.key == endingContext {
+                                transition += hit.score
+                            } else {
+                                let gain = ending * model.gain(history: nextHistory, next: AssociationModel.ending, length: 1)
+                                endingCache = (endingContext, gain)
+                                transition += gain
+                            }
                         }
                         // Charge once on entering a mixed path. An exact
                         // sentence should not lose to an accidental acronym.
@@ -211,11 +295,17 @@ struct SentenceDecoder {
                         if beam[edge.end].count > width { beam[edge.end].removeLast() }
                     }
                 }
+                if let keyToSave, edge.end == route.end {
+                    graph?.save(beam[edge.end], endingAt: edge.end, key: keyToSave)
+                }
             }
         }
         if expandTail, !single, model.initials != nil, n >= 5, let winner = beam[n].first,
            !winner.complete, !keys.suffix(2).contains(where: { "aeiouv".utf8.contains($0) }) {
-            return expandFinalWord(beam[n], keys: keys, preceding: preceding)
+            let split = initialsStart(keys, mask: winner.mask)
+            let expanded = expandFinalWord(beam[n], keys: keys, preceding: preceding, tailStart: split)
+            return addAlternatePrefix(expanded, original: winner, prefixes: beam[split], split: split,
+                                      keys: keys, preceding: preceding)
         }
         return beam[n]
     }
@@ -223,16 +313,11 @@ struct SentenceDecoder {
     /// When the last word is typed as initials, its left context is already
     /// available inside the sentence. Query the same contextual vocabulary as
     /// after a commit, without recursively converting or learning the prefix.
-    private func expandFinalWord(_ paths: [Hypothesis], keys: [UInt8], preceding: String) -> [Hypothesis] {
+    private func expandFinalWord(_ paths: [Hypothesis], keys: [UInt8], preceding: String,
+                                 tailStart: Int) -> [Hypothesis] {
         let winner = paths[0]
         let n = keys.count
-        var split = n
-        // An initials word can span several steps in the winning path.
-        // Look one key past the four-letter limit to detect a longer run.
-        while split > 0 && n - split <= 4 && winner.mask & (1 << (split - 1)) != 0
-                && !"aeiouv".utf8.contains(keys[split - 1]) {
-            split -= 1
-        }
+        var split = tailStart
         // A short prefix cannot distinguish "wo xq bj" from a rare
         // four-character term. Keep the last word in that case. Across
         // word boundaries, a longer abbreviation needs positive support.
@@ -270,7 +355,13 @@ struct SentenceDecoder {
         let current = String(winner.text.unicodeScalars.suffix(length))
         let key = AssociationModel.history(current)
         let margin = paths.dropFirst().first { !$0.text.hasSuffix(current) }.map { $0.cost - winner.cost } ?? 8
-        let prior = min(3.5, 0.9 + 0.38 * max(0, margin))
+        // A full local history already informed the sentence beam. Avoid
+        // counting that same evidence twice when ranking the final word.
+        // Keep strong cross-boundary collocations, e.g. 一起 + 去吧.
+        let crossing = model.gain(history: history, next: key, length: length)
+            - model.gain(history: 0, next: key, length: length)
+        let weight = n >= 7 && prefix.unicodeScalars.count >= 3 && crossing < 5 ? 0.5 : 1.0
+        let prior = weight * min(3.5, 0.9 + 0.38 * max(0, margin))
         let repeated = prefix.hasSuffix(current)
         var ranked = lexicon.rankInitials(letters, words: [], after: context, history: history,
                                           model: model, minimumScore: minimumScore,

@@ -1,0 +1,5 @@
+source	unique	sample	history	train	tail	tail_history	tail_train	tail_repeat	strict	multi	windows	window_history	window_train	repeat	unreadable	intents	single	extend	complete	long	tail_long
+cped	18681	4000	69	278	3621	268	786	4	2563	1244	2990	97	378	5	0	2510	1992	2509	369	95	134
+pscon	2283	2000	23	72	1887	71	342	62	1412	514	1393	26	92	46	0	1229	1053	1225	198	11	12
+lcqmc	11499	3000	21	109	2847	343	558	31	1915	1002	2476	105	329	20	0	2022	1584	2016	281	6	14
+reviews	8511	3000	25	102	2848	141	460	5	2242	1390	2633	51	229	4	0	2349	1658	2347	359	163	213

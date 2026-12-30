@@ -51,9 +51,31 @@ struct PredictionActionTests {
     }
 }
 
+/// Simulate a decoder that cannot interrupt an already submitted GPU command.
+@MainActor private final class TestPredictor: LocalContinuationPredictor {
+    let isAvailable = true
+    var isReady = false
+    var hold = false
+    var requests: [String] = []
+    private var pending: CheckedContinuation<Void, Never>?
+    func prewarm() { isReady = true }
+    func stop() { isReady = false; release() }
+    func release() {
+        hold = false
+        pending?.resume()
+        pending = nil
+    }
+    func predict(after context: String, candidates: [String], timeout: Duration) async -> [String] {
+        requests.append(context)
+        if hold { await withCheckedContinuation { pending = $0 } }
+        return ["模型已返回"]
+    }
+}
+
 @Suite(.serialized)
 @MainActor struct PredictionSessionTests {
     private let editor = PredictionClient()
+    private let predictor = TestPredictor()
     private let runtime: Runtime
     private let session: InputSession
     private let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
@@ -71,7 +93,8 @@ struct PredictionActionTests {
             mi ma\t密码\t940
             pan yan\t攀岩\t950
             """, to: file)
-        runtime = try Runtime(lexicon: Lexicon(url: file), testMode: true, testDirectory: directory)
+        runtime = try Runtime(lexicon: Lexicon(url: file), testMode: true, testDirectory: directory,
+                              testPredictor: predictor)
         runtime.panel.alphaValue = 0.001
         runtime.panel.ignoresMouseEvents = true
         session = InputSession(client: editor, runtime: runtime)
@@ -112,8 +135,8 @@ struct PredictionActionTests {
 
     @Test func contextIsBoundedAndStopsAtEditingBoundaries() {
         defer { session.hide() }
-        for _ in 0..<7 { confirm() }
-        #expect(session.composition.context == String(repeating: "今天", count: 6))
+        for _ in 0..<25 { confirm() }
+        #expect(session.composition.context == String(repeating: "今天", count: 24))
         #expect(session.send(.character(",")))
         #expect(session.composition.context.isEmpty)
         for key: InputKey in [.move(-1), .backspace, .space, .enter, .character("2")] {
@@ -181,6 +204,68 @@ struct PredictionActionTests {
         #expect(other.composition.context.isEmpty)
         #expect(try !tab())
         #expect(runtime.panel.isVisible)
+    }
+
+    @Test func aSlowLocalModelNeverHoldsUpTheRowOrReplacesItLater() async throws {
+        defer { predictor.stop(); cleanup() }
+        try enableModel()
+        #expect(runtime.predictor == nil && !predictor.isReady)
+        runtime.preferences.localQwenEnabled = true
+        predictor.hold = true
+        confirm()
+        let original = try await offer()
+        #expect(predictor.requests == ["今天今天"])
+        #expect(!original.contains("模型已返回"))
+        predictor.release()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(runtime.panel.predictions(for: session)?.cells.map(\.text) == original)
+        let enriched = try await offer()
+        #expect(enriched == ["模型已返回"])
+        runtime.preferences.localQwenEnabled = false
+        #expect(runtime.predictor == nil && !predictor.isReady)
+        #expect(runtime.panel.predictions(for: session) == nil)
+    }
+
+    @Test func continuedTypingDiscardsAnInFlightLocalScore() async throws {
+        defer { predictor.stop(); cleanup() }
+        try enableModel()
+        runtime.preferences.localQwenEnabled = true
+        predictor.hold = true
+        confirm()
+        confirm()
+        for _ in 0..<200 where predictor.requests.isEmpty { try await Task.sleep(for: .milliseconds(3)) }
+        try #require(predictor.requests == ["今天今天"])
+        #expect(session.send(.character("j")))
+        predictor.release()
+        try await Task.sleep(for: .milliseconds(180))
+        #expect(runtime.panel.predictions(for: session) == nil)
+        #expect(session.composition.isActive)
+        #expect(session.composition.raw == "j")
+    }
+
+    @Test func localModelRequiresConfirmedNonsensitiveAdjacentInputWithoutLearning() async throws {
+        defer { predictor.stop(); cleanup() }
+        try enableModel()
+        runtime.preferences.localQwenEnabled = true
+        runtime.preferences.learningEnabled = false
+        confirm()
+        confirm()
+        editor.selection.location = 0
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(predictor.requests.isEmpty)
+        editor.selection.location = editor.inserted.utf16.count
+        confirm()
+        type("mima")
+        session.send(.space)
+        confirm()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(predictor.requests.isEmpty)
+        session.hide()
+        editor.secureInput = true
+        confirm()
+        confirm()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(predictor.requests.isEmpty)
     }
 
     @Test func unavailableCaretAndDismissedPanelDoNotTrapTab() async throws {
@@ -251,6 +336,45 @@ extension PredictionSessionTests {
         #expect(learned().isEmpty)
     }
 
+    @Test func topicConsentStartsWithFreshCommitsAndCanBeRevokedWhilePaused() throws {
+        defer { cleanup() }
+        let settings = runtime.preferences
+        let file = directory.appending(path: "topic-profiles.json")
+        func hasTopics() -> Bool { FileManager.default.fileExists(atPath: file.path) }
+        func choose() {
+            session.hide()
+            confirm()
+            type("panyan")
+            session.send(.space)
+            runtime.flushLearning()
+        }
+        settings.showPredictions = false
+        settings.learningEnabled = true
+        choose()
+        choose()
+        #expect(!hasTopics())
+        settings.persistTopics = true
+        choose()
+        #expect(!hasTopics())
+        choose()
+        let saved = try String(contentsOf: file, encoding: .utf8)
+        #expect(!saved.contains("今天") && !saved.contains("攀岩"))
+        settings.learningEnabled = false
+        #expect(hasTopics())
+        settings.persistTopics = false
+        #expect(!hasTopics())
+        #expect(FileManager.default.fileExists(atPath: continuationFile.path))
+        settings.learningEnabled = true
+        settings.persistTopics = true
+        choose()
+        choose()
+        #expect(hasTopics())
+        settings.clearLearning?()
+        runtime.flushLearning()
+        #expect(!hasTopics())
+        #expect(!FileManager.default.fileExists(atPath: continuationFile.path))
+    }
+
     @Test func adjacentNativeTextViewCommitsLearnButClearingDuringAnEditBreaksThePair() {
         defer { cleanup() }
         let view = TrialEditor(frame: NSRect(x: 0, y: 0, width: 560, height: 90))
@@ -271,6 +395,26 @@ extension PredictionSessionTests {
         live.send(.space)
         #expect(view.string == "今天攀岩今天攀岩")
         #expect(learned().isEmpty)
+    }
+
+    @Test func immediateBackspaceWithdrawsLearningAtTheOriginalCaretOnly() throws {
+        defer { cleanup() }
+        runtime.preferences.learningEnabled = true
+        confirm()
+        type("tian")
+        let second = try #require(session.composition.candidates.dropFirst().first)
+        session.send(.character("2"))
+        #expect(learned() == [second.text])
+        #expect(runtime.engine.convert("tian").candidates.first?.text == second.text)
+        #expect(!session.send(.backspace))
+        #expect(learned().isEmpty)
+        #expect(runtime.engine.convert("tian").candidates.first?.text == "天")
+        confirm()
+        type("panyan")
+        session.send(.space)
+        editor.selection = NSRange(location: 0, length: 0)
+        #expect(!session.send(.backspace))
+        #expect(learned() == ["攀岩"])
     }
 
     @Test func onlyConfirmedChoicesLearnIncludingNondefaultDigitsAndClicks() async throws {

@@ -7,8 +7,8 @@ public struct AssociationModel: Sendable {
     private let file: Data
     private let topics: TopicIndex?
     let initials: InitialsIndex?
-    private let links: WordLinkIndex?
-    private let written: WordLinkIndex?
+    let links: WordLinkIndex?
+    let written: WordLinkIndex?
     private let continuation: ContinuationIndex?
     private let shift: Int
     private let records: Int
@@ -16,6 +16,8 @@ public struct AssociationModel: Sendable {
     public let count: Int
     public let contextCount: Int
     public var hasInitials: Bool { initials != nil }
+    public var hasInitialsExpert: Bool { initials?.expert != nil }
+    public var hasInitialsGrammar: Bool { initials?.grammar != nil }
     public var hasTopics: Bool { topics != nil }
     public var hasWrittenLinks: Bool { written != nil }
     public var hasWordLinks: Bool { links != nil }
@@ -167,27 +169,68 @@ public struct AssociationModel: Sendable {
         topicEvidence(context, initials: false)
     }
 
+    /// A two-character suffix alone often predicts a related term instead
+    /// of a likely continuation. Require independent, non-adjacent topic
+    /// evidence for the same whole word. Cap reinforcement for rare pairs.
+    static func corroborate(_ scores: [UInt64: Double], in signals: inout [UInt64: TopicIndex.Signal]) {
+        for (word, score) in scores where word > 65535 && score > 0.002 {
+            guard let cue = signals[word], cue.related > 0 else { continue }
+            signals[word]?.adjacent += 3 * min(0.10, score)
+        }
+    }
+
+    /// Shared only for a single prediction call. Never retained in the
+    /// read-only model or reused after the host changes its context.
+    final class Evidence {
+        var topics: [UInt64: TopicIndex.Signal]?
+        var neighbors: [InitialsIndex.Neighbor]?
+        var links: [UInt64: Double]?
+        var suggestions: [Suggestion]?
+        var familiarity: Double?
+    }
+
     func predictions(_ history: UInt64, after context: String, limit: Int,
-                     recent: ContinuationMemory.RecentWords? = nil) -> [String] {
+                     recent: ContinuationMemory.RecentWords? = nil, evidence: Evidence? = nil) -> [String] {
         guard history != 0, limit > 0 else { return [] }
         guard let links else { return predictions(history, limit: limit) }
-        var signals = history > 65535 && topics != nil ? predictionSignals(after: context) : nil
-        let familiarity = history >> 48 != 0 && signals?.isEmpty == false
+        let hasTopicModel = history > 65535 && topics != nil
+        var signals = hasTopicModel ? predictionSignals(after: context) : [:]
+        let familiarity = history >> 48 != 0 && !signals.isEmpty
             ? prior(history, length: 4) + gain(history: 0, next: history, length: 4) : nil
-        // Unprompted predictions lack the disambiguating initials. Require a
-        // literal three-character match and weak conversational evidence.
+        evidence?.topics = signals
+        evidence?.familiarity = familiarity
+        // Let a literal three-character match stand alone. Only back off
+        // to a written pair when another trigger can corroborate it.
+        var strongTriple = false
         if let familiarity, familiarity < 14, let written {
-            for (word, score) in written.collocations(after: history, allowPair: false) where score >= 0.006 {
-                signals?[word, default: TopicIndex.Signal()].adjacent += 1.2 * score
+            let exact = written.collocations(after: history, allowPair: false)
+            for (word, score) in exact where score >= 0.006 {
+                signals[word, default: TopicIndex.Signal()].adjacent += 1.2 * score
+                if word > 65535 { strongTriple = true }
+            }
+            if !strongTriple && signals.values.contains(where: { $0.related > 0 }) {
+                let pair = history & 0xffff_ffff
+                Self.corroborate(written.collocations(after: pair, allowPair: true), in: &signals)
             }
         }
         let known = suggestions(history, limit: 12)
-        let hint = signals == nil ? nil : known.first
-        let protected = hint.flatMap { $0.source >= 2 && $0.key > 65535 ? $0.text : nil }
+        evidence?.suggestions = known
+        evidence?.links = links.evidence(after: context)
+        let hint = hasTopicModel ? known.first : nil
+        let protected = hint.flatMap { hint -> String? in
+            guard hint.key > 65535 else { return nil }
+            // Also protect a leading single-character completion supported
+            // by an explicit multi-character phrase, when still ranked first.
+            return hint.source >= 2 || (!strongTriple && hint.source == 1 && hint.text.utf8.count == 3)
+                ? hint.text : nil
+        }
         let row = links.rerank(context, baseline: predictions(history, limit: 9, known: known), limit: 9,
-                               recent: recent, signals: signals ?? [:], protected: protected, familiarity: familiarity)
+                               recent: recent, signals: signals, protected: protected, familiarity: familiarity,
+                               retrieved: evidence?.links)
         guard history >> 48 != 0, (familiarity ?? 0) < 14, let initials else { return Array(row.prefix(limit)) }
-        let ranked = initials.continuations(after: context, row: row, protected: protected)
+        evidence?.neighbors = initials.neighbors(after: context)
+        let ranked = initials.continuations(after: context, row: row, protected: protected,
+                                             signals: signals, retrieved: evidence?.neighbors)
         return Array(ranked.prefix(limit))
     }
 

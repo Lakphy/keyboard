@@ -4,13 +4,13 @@ import KeyboardPinyin
 
 let args = CommandLine.arguments
 guard args.count >= 3 else {
-    print("keyboard-tool build <dictionary.tsv> <index> | query <index> <pinyin>… | associate <index> [model] | check-correction <index> <model> | replay-next <index> <model> | bench <index> | bench-context <index> | bench-next <index> | bench-personal <index> | diagnostics summary|json")
+    print("keyboard-tool build <dictionary.tsv> <index> | query <index> <pinyin>… | associate <index> [model] | check-correction <index> <model> | replay-next <index> <model> | replay-adaptation <index> <model> | bench <index> | bench-context <index> | bench-next <index> | bench-personal <index> | diagnostics summary|json")
     exit(2)
 }
 func openEngine() throws -> PinyinEngine {
     let index = URL(filePath: args[2])
     let engine = PinyinEngine(lexicon: try Lexicon(url: index))
-    if ["associate", "replay-next", "check-correction"].contains(args[1]), args.count == 4 {
+    if ["associate", "replay-next", "replay-adaptation", "check-correction"].contains(args[1]), args.count == 4 {
         do { engine.languageModel = try AssociationModel(url: URL(filePath: args[3])) }
         catch {
             FileHandle.standardError.write(Data("无法读取指定的联想模型。\n".utf8))
@@ -21,6 +21,11 @@ func openEngine() throws -> PinyinEngine {
         if FileManager.default.fileExists(atPath: model.path) {
             engine.languageModel = try? AssociationModel(url: model)
         }
+    }
+    if engine.languageModel != nil {
+        let source = args.count == 4 && ["associate", "replay-next", "replay-adaptation", "check-correction"].contains(args[1])
+            ? URL(filePath: args[3]) : index
+        engine.loadContextModel(in: source.deletingLastPathComponent())
     }
     return engine
 }
@@ -45,7 +50,7 @@ case "query":
         let words = conversion.candidates.prefix(10).map { $0.text }.joined(separator: " ")
         print("\(code)  [\(conversion.markedText)]  \(words)")
     }
-case "replay-next" where args.count == 4:
+case "replay-next" where args.count == 4, "replay-adaptation" where args.count == 4:
     // Prequential evaluation. Each contiguous profile starts with an empty
     // memory. Score before observing the commit and never touch user files.
     let engine = try openEngine()
@@ -63,7 +68,11 @@ case "replay-next" where args.count == 4:
         let context = String(columns[1])
         let words = engine.predictions(after: context, limit: 9)
         print(String(decoding: try encoder.encode(words), as: UTF8.self))
-        engine.recordContinuation(after: context, text: String(columns[2]))
+        if args[1] == "replay-adaptation" {
+            _ = engine.learnConfirmed(input: nil, text: String(columns[2]), after: context)
+        } else {
+            engine.recordContinuation(after: context, text: String(columns[2]))
+        }
     }
 case "check-correction" where args.count == 4:
     // Paired, stateless comparisons. A partial candidate keeps its slot but

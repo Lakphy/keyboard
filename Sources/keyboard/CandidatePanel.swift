@@ -235,6 +235,14 @@ private struct CandidateStrip: View {
         .frame(width: CandidateLayout.scrollWidth).padding(.vertical, CandidateLayout.focusInset)
     }
 
+    private func word(_ cell: CandidateLayout.Cell, light: Bool) -> Text {
+        guard let split = cell.completionStart else { return Text(verbatim: cell.text) }
+        let typed = Text(verbatim: String(cell.text.prefix(split)))
+        let extra = Text(verbatim: String(cell.text.dropFirst(split)))
+            .foregroundStyle(light ? Color.white.opacity(0.82) : Color.secondary)
+        return Text("\(typed)\(extra)")
+    }
+
     private func label(_ cell: CandidateLayout.Cell, active: Bool, light: Bool) -> some View {
         let passive = layout.isPrediction && selection < 0
         let number = cell.number
@@ -247,7 +255,7 @@ private struct CandidateStrip: View {
                     .frame(width: 6)
                     .offset(x: light ? 0 : 0.5)
             }
-            Text(verbatim: cell.text)
+            word(cell, light: light)
                 .font(.system(size: 16, weight: .regular))
                 .lineLimit(1).truncationMode(.middle)
                 .foregroundStyle(light ? Color.white : .primary)
