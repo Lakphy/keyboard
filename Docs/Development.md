@@ -7,7 +7,7 @@
 ## 开发环境
 
 - 目标系统为 macOS 27。[Swift 包](../Package.swift)要求 Swift tools 6.3 或更新版本，打包需要完整的 Xcode 27 和 macOS 27 SDK。
-- 0.9.3 在 Apple Silicon、macOS 27.4、Xcode 27.3、Swift 6.4.4 和 macOS 27.3 SDK 上验证。
+- 0.9.4 在 Apple Silicon、macOS 27.4、Xcode 27.3、Swift 6.4.4 和 macOS 27.3 SDK 上验证。
 - 回归脚本和可选的词库重建脚本需要 Python 3.9 或更新版本。常规构建直接读取仓库内的词表，无需下载训练数据、安装第三方包或配置密钥。
 
 ## 构建与预览
