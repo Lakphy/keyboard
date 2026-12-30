@@ -45,7 +45,7 @@ private extension CandidateCategory {
         case .frequency: "词频"
         case .radical: "部首"
         case .strokes: "笔画"
-        case .emoji: "表情"
+        case .emoji: "Emoji"
         case .structure: "拆字"
         }
     }
@@ -154,12 +154,17 @@ struct CategoryBar: View {
     }
 
     private func title(_ kind: CandidateCategory) -> some View {
-        Text(kind.title)
-            .font(.system(size: 14, weight: .semibold))
-            .lineLimit(1)
-            .scaleEffect(hovered == kind && kind != selection ? 1.055 : 1)
-            .animation(moving ? .smooth(duration: 0.13) : nil, value: hovered)
-            .frame(width: cell, height: height)
+        HStack(spacing: 3) {
+            if kind == .emoji, cell >= 62 {
+                Image(systemName: "face.smiling").accessibilityHidden(true)
+            }
+            Text(kind.title)
+        }
+        .font(.system(size: 14, weight: .semibold))
+        .lineLimit(1)
+        .scaleEffect(hovered == kind && kind != selection ? 1.055 : 1)
+        .animation(moving ? .smooth(duration: 0.13) : nil, value: hovered)
+        .frame(width: cell, height: height)
     }
 }
 

@@ -185,8 +185,14 @@ public final class PinyinEngine: ContextualConversionEngine {
             }
         }
         if usesLearning { adaptation.rerank(&row, after: context, model: contextualModel) }
+        let second = row.count > 1 ? row[1] : nil
         if let local { row = local.predictions(after: context, baseline: row, limit: 9) }
         personalModel?.predict(&row, after: context, scenario: scenario)
+        if row.isEmpty || count > 1, let emojis = EmojiIndex.shared?.predictions(after: context), !emojis.isEmpty {
+            // Preserve a newly promoted personal continuation beside the head.
+            let slot = row.count > 1 && row[1] != second ? 2 : min(1, row.count)
+            row.insert(contentsOf: emojis, at: slot)
+        }
         return count < row.count ? Array(row.prefix(count)) : row
     }
 
@@ -211,6 +217,8 @@ public final class PinyinEngine: ContextualConversionEngine {
         }
     }
     public var correctionEnabled = true
+    public static var hasEmojiData: Bool { EmojiIndex.shared != nil }
+    public static func emojiName(_ glyph: String) -> String? { EmojiIndex.shared?.name(of: glyph) }
     public var catalog: CharacterCatalog?
     public var strokes: StrokeIndex?
     private let learning: LearningStore?
@@ -272,22 +280,6 @@ public final class PinyinEngine: ContextualConversionEngine {
         return { spelling?(); continuation?(); feedback?(); enhanced?() }
     }
 
-    // Offer symbols only as alternatives to a matching word. They never
-    // participate in the sentence path or replace Hanzi automatically.
-    private static let emoji = [
-        "你好": "👋", "计算机": "💻", "电脑": "💻", "手机": "📱", "键盘": "⌨️",
-        "相机": "📷", "鼠标": "🖱️", "电话": "☎️", "邮件": "📧", "文件夹": "📁",
-        "钱": "💰", "礼花": "🎉", "水": "💧", "火": "🔥", "树": "🌳", "桃子": "🍑",
-        "开心": "😁", "哈哈": "😄", "笑": "😂", "微笑": "😊", "哭": "😭",
-        "难过": "😢", "生气": "😠", "惊讶": "😮", "再见": "👋", "谢谢": "🙏",
-        "赞": "👍", "好": "👌", "好的": "👌", "加油": "💪", "鼓掌": "👏", "握手": "🤝",
-        "喜欢": "🥰", "爱心": "❤️", "玫瑰": "🌹", "礼物": "🎁", "蛋糕": "🎂",
-        "生日快乐": "🎂", "庆祝": "🎉", "新年快乐": "🧧", "晚安": "🌙", "早安": "🌞",
-        "太阳": "☀️", "星星": "⭐️", "月亮": "🌙", "彩虹": "🌈", "下雨": "🌧️",
-        "苹果": "🍎", "西瓜": "🍉", "咖啡": "☕️", "啤酒": "🍺", "奶茶": "🧋",
-        "十": "🔟", "石": "🪨", "猫": "🐱", "狗": "🐶", "熊猫": "🐼", "火箭": "🚀", "飞机": "✈️"
-    ]
-
     // A symbol belongs to its complete name, never to a substring of a
     // sentence. Keep the Hanzi candidate first, including for homophones.
     private static let namedSymbols: [String: [String]] = [
@@ -302,22 +294,6 @@ public final class PinyinEngine: ContextualConversionEngine {
         "问号": ["❓", "？"], "感叹号": ["❗️", "！"], "冒号": ["："], "分号": ["；"],
         "句号": ["。"], "逗号": ["，"], "顿号": ["、"], "井号": ["#"], "星号": ["*"],
         "引号": ["“”"], "括号": ["（）"], "书名号": ["《》"], "破折号": ["——"], "省略号": ["……"]
-    ]
-
-    // Lower-confidence associations belong only in the explicit emoji tab.
-    private static let categoryEmoji = [
-        "书": "📖", "书本": "📚", "读书": "📖", "看书": "📖", "学习": "📚",
-        "笔": "🖊️", "写": "✍️", "写字": "✍️", "纸": "📄", "信": "✉️", "报纸": "📰",
-        "食": "🍽️", "吃": "🍽️", "吃饭": "🍚", "饭": "🍚", "米饭": "🍚", "匙": "🥄",
-        "勺子": "🥄", "筷子": "🥢", "面条": "🍜", "面包": "🍞", "饺子": "🥟", "茶": "🍵",
-        "牛奶": "🥛", "葡萄": "🍇", "橙子": "🍊", "香蕉": "🍌", "草莓": "🍓", "鱼": "🐟",
-        "鸟": "🐦", "狮": "🦁", "狮子": "🦁", "兔子": "🐰", "花": "🌸", "草": "🌱",
-        "山": "⛰️", "海": "🌊", "云": "☁️", "雨": "🌧️", "雪": "❄️", "闪电": "⚡",
-        "家": "🏠", "学校": "🏫", "公司": "🏢", "医院": "🏥", "银行": "🏦", "车": "🚗",
-        "汽车": "🚗", "火车": "🚆", "地铁": "🚇", "自行车": "🚲", "走": "🚶", "跑步": "🏃",
-        "游泳": "🏊", "唱歌": "🎤", "音乐": "🎵", "电影": "🎬", "拍照": "📷", "睡觉": "😴",
-        "想": "🤔", "看": "👀", "听": "👂", "说": "🗣️", "爱": "❤️", "拥抱": "🤗",
-        "手": "✋", "心": "❤️", "时间": "⏰", "日历": "📅", "钥匙": "🔑", "锁": "🔒"
     ]
 
     // A number can change a homophone's likelihood without changing the
@@ -700,7 +676,6 @@ public final class PinyinEngine: ContextualConversionEngine {
             add(best.text, n)
             if best.head?.match == .exact && best.end == n { addNamedSymbols(best.text) }
         }
-        if let top = result.first, let symbol = Self.emoji[top.text] { add(symbol, n) }
         for word in initials.dropFirst() { add(word, n) }
         for word in secondaryInitials { add(word, n) }
         for word in learnedWords.dropFirst() { add(word, n) }
@@ -805,7 +780,6 @@ public final class PinyinEngine: ContextualConversionEngine {
         }
         for item in full {
             add(item.text, n)
-            if item.match == .exact, let symbol = Self.emoji[item.text] { add(symbol, n) }
         }
         for (end, words) in shorter.reversed() {
             for item in words where item.match == .exact { add(item.text, end) }
@@ -886,6 +860,23 @@ public final class PinyinEngine: ContextualConversionEngine {
                 model.rank(&result, input: input, after: preceding, scenario: scenario, learned: learned != nil) { word in
                     !hasExact || full.contains { $0.match == .exact && $0.text == word }
                 }
+            }
+        }
+        // Symbols are presentation choices. Keep every decoding, correction
+        // and personal ranking stage independent of the Unicode repertoire.
+        if n >= 2, let top = result.first, Self.namedSymbols[top.text] == nil, let emoji = EmojiIndex.shared {
+            let key = typed == keys && forced == 0 ? input : String(decoding: keys, as: UTF8.self)
+            let symbols = emoji.suggestions(for: top, key: key, consumed: input.utf8.count,
+                                            after: preceding, match: match)
+            let slot = choices.hasCompetingRepair ? 2 : 1
+            for symbol in symbols.prefix(3 - slot).reversed() where symbol != top.text {
+                // Reuse the decoder's deduplication set. Only a preexisting
+                // symbol requires scanning a potentially long homophone row.
+                if !seen.insert(symbol), let i = result.firstIndex(where: { $0.text == symbol }) {
+                    result.remove(at: i)
+                }
+                result.insert(Candidate(symbol, consumed: input.utf8.count, isSupplementary: true),
+                              at: min(slot, result.count))
             }
         }
         var marked: [UInt8] = []
@@ -1073,19 +1064,11 @@ private extension PinyinEngine {
 extension PinyinEngine: CandidateRefining {
     public func refine(_ conversion: Conversion, tone: Int, category: CandidateCategory) -> Conversion {
         if tone == 0 && category == .frequency { return conversion }
-        guard let catalog else { return Conversion(markedText: conversion.markedText, candidates: []) }
-        var words = catalog.filtered(conversion.candidates, tone: tone, spelling: conversion.markedText)
         if category == .emoji {
-            // Allow a symbol associated with a less frequent homophone to be
-            // found without placing every symbol in the normal first row.
-            var seen = Set(words.map(\.text))
-            let extras = words.compactMap { word -> Candidate? in
-                guard let glyph = Self.emoji[word.text] ?? Self.categoryEmoji[word.text],
-                      seen.insert(glyph).inserted else { return nil }
-                return Candidate(glyph, consumed: word.consumed)
-            }
-            words.append(contentsOf: extras)
+            return Conversion(markedText: conversion.markedText, candidates: EmojiIndex.shared?.browse(conversion) ?? [])
         }
+        guard let catalog else { return Conversion(markedText: conversion.markedText, candidates: []) }
+        let words = catalog.filtered(conversion.candidates, tone: tone, spelling: conversion.markedText)
         return Conversion(markedText: catalog.markedText(conversion.markedText, tone: tone),
                           candidates: catalog.refined(words, by: category, spelling: conversion.markedText))
     }

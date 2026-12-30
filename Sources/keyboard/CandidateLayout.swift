@@ -12,13 +12,82 @@ struct CandidateLayout {
         let number: Int
         var detail: String?
         var completionStart: Int?
+
+        var unsupportedEmoji: String? {
+            guard let first = text.unicodeScalars.first, first.value >= 0x1F000,
+                  !first.properties.isEmoji, let name = PinyinEngine.emojiName(text) else { return nil }
+            // Short labels for the two new directional thumbs and their
+            // ordered light-to-dark modifiers. The tooltip has the full name.
+            if first.value == 0x1FAF9 || first.value == 0x1FAFA {
+                let base = first.value == 0x1FAF9 ? "左指" : "右指"
+                if let tone = text.unicodeScalars.last?.value, (0x1F3FB...0x1F3FF).contains(tone) {
+                    return base + String(tone - 0x1F3FA)
+                }
+                return base
+            }
+            return name
+        }
     }
     struct Row: Identifiable {
         let id: Int
         let cells: [Cell]
         let group: String?
     }
-    let rows: [Row]
+    /// The Emoji browser can contain thousands of sequences. Its cell IDs
+    /// are offsets in the same immutable candidate snapshot as the hit map.
+    /// Materialize only the viewport and its two animation buffer rows.
+    enum Rows: RandomAccessCollection {
+        case packed([Row])
+        case emoji([Candidate], columns: Int, cellWidth: CGFloat)
+
+        var startIndex: Int { 0 }
+        var endIndex: Int {
+            switch self {
+            case .packed(let rows): rows.count
+            case .emoji(let words, let columns, _): (words.count + columns - 1) / columns
+            }
+        }
+
+        subscript(index: Int) -> Row {
+            switch self {
+            case .packed(let rows): return rows[index]
+            case .emoji(let words, let columns, let width):
+                let start = index * columns
+                let cells = (start..<Swift.min(start + columns, words.count)).map { id in
+                    let n = id - start
+                    let span = floor(CGFloat(n + 1) * width) - floor(CGFloat(n) * width)
+                    return Cell(id: id, text: words[id].text, width: span, number: n + 1)
+                }
+                return Row(id: index, cells: cells, group: nil)
+            }
+        }
+
+        func window(_ range: Range<Int>) -> ArraySlice<Row> {
+            switch self {
+            case .packed(let rows): return rows[range]
+            case .emoji: return range.map { self[$0] }[...]
+            }
+        }
+
+        func indexOfRow(startingAt id: Int) -> Int? {
+            switch self {
+            case .packed(let rows): return rows.firstIndex { $0.cells.first?.id == id }
+            case .emoji(let words, let columns, _):
+                return words.indices.contains(id) && id % columns == 0 ? id / columns : nil
+            }
+        }
+
+        // A wheel gesture moves the document immediately, retaining the
+        // highlighted screen slot even when skipping hundreds of rows.
+        func emojiScroll(first: Int, selection: Int, by delta: Int) -> (first: Int, selection: Int)? {
+            guard case .emoji(let words, let columns, _) = self, words.indices.contains(selection) else { return nil }
+            let next = Swift.max(0, Swift.min(count - 5, first + delta))
+            guard next != first else { return nil }
+            let index = selection + (next - first) * columns
+            return (next, Swift.max(0, Swift.min(words.count - 1, index)))
+        }
+    }
+    let rows: Rows
     let size: CGSize
     let expanded: Bool
     // A compact English row can expand into fewer than five rows. Predict
@@ -27,6 +96,7 @@ struct CandidateLayout {
     let isWordCompletion: Bool
     let isPrediction: Bool
     var showsCategories: Bool { !isWordCompletion && !isPrediction }
+    var showsExpandButton: Bool { !expanded && (more || showsCategories) }
     let more: Bool
     let grouped: Bool
     let category: CandidateCategory
@@ -94,7 +164,7 @@ struct CandidateLayout {
             items.append(Cell(id: index, text: word, width: size, number: index + 1))
             width += size
         }
-        rows = [Row(id: 0, cells: items, group: nil)]
+        rows = .packed([Row(id: 0, cells: items, group: nil)])
         size = CGSize(width: width, height: Self.height)
     }
 
@@ -139,9 +209,11 @@ struct CandidateLayout {
                 taken += size
             }
             more = items.count < options.count
-            rows = [Row(id: 0, cells: items, group: nil)]
+            rows = .packed([Row(id: 0, cells: items, group: nil)])
             session.pageSize = max(1, items.count)
-            size = CGSize(width: more ? width : min(width, taken), height: Self.height)
+            // Even a short spelling has an Emoji browser and other tabs.
+            let compact = taken + (isWordCompletion ? 0 : 28)
+            size = CGSize(width: more ? width : min(width, compact), height: Self.height)
             if isWordCompletion && more {
                 var count = 1, occupied = 0, words = 0
                 for (index, option) in options.enumerated() {
@@ -159,6 +231,15 @@ struct CandidateLayout {
             } else {
                 expansionHeight = Self.expandedHeight
             }
+            return
+        }
+        if category == .emoji {
+            let columns = max(1, min(9, limit, Int(usable / 40)))
+            session.pageSize = columns
+            rows = .emoji(options, columns: columns, cellWidth: usable / CGFloat(columns))
+            more = rows.count > 5
+            expansionHeight = Self.expandedHeight
+            size = CGSize(width: width, height: expansionHeight)
             return
         }
         var columns: [Int] = []
@@ -198,7 +279,7 @@ struct CandidateLayout {
         }
         flush()
         session.setRows(ranges, columns: columns)
-        rows = result
+        rows = .packed(result)
         more = result.count > 5
         // Switching tabs should never move the footer under the pointer.
         expansionHeight = isWordCompletion ? wordHeight(result.count) : Self.expandedHeight

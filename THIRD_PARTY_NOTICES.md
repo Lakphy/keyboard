@@ -79,6 +79,16 @@ keyboard 将每组候选拆成单字，按 `Data/characters.tsv` 过滤，去除
 
 执行 `python3 Tools/Lexicon/strokes.py` 可从上述固定版本重建笔顺数据。离线重建时，执行 `python3 Tools/Lexicon/strokes.py 源文件目录`，该目录须含上述两个原始文本文件。两种方式均校验 SHA-256。日常构建和输入直接使用随附的笔顺数据。
 
+## Emoji 数据与检索词
+
+`Data/Emoji/unicode.tsv` 使用 [Unicode Emoji 18.0 的 emoji-test.txt](https://www.unicode.org/Public/18.0.0/emoji/emoji-test.txt) 和 [Unicode CLDR JSON 49.1.0](https://github.com/unicode-org/cldr-json/tree/72ac80309c11b63a0a67f64211ac10274fa49bf7/cldr-json) 中的 `cldr-annotations-full` 与 `cldr-annotations-derived-full`。两项数据均按 [Unicode License v3](https://www.unicode.org/license.txt) 提供，许可全文见下文。
+
+按 Unicode 推荐顺序收录 3,963 条完整限定序列和 9 个可独立显示的组件，覆盖全部 3,972 个 RGI Emoji。保留变体选择符、零宽连接符、肤色修饰符与地区标签。缺省变体选择符的写法合并到对应的完整限定序列。简体中文、繁体中文和英文名称与关键词取自 CLDR，按序列合并去重。肤色组合省略与基础表情重复的通用词，旗帜补充地区名和区码。拼音由本项目的 `Data/pinyin.tsv` 按最长词匹配生成，含少量手工读音与别名。
+
+在仓库根目录执行 `python3 -B Tools/Lexicon/emoji.py` 可重建数据。离线重建时在命令末尾追加源目录路径，将上述 `emoji-test.txt` 和六份 CLDR 文件放入该目录。将 `annotations/<语言>/annotations.json` 和 `annotationsDerived/<语言>/annotations.json` 分别另存为 `<语言>-annotations.json` 和 `<语言>-annotationsDerived.json`，语言取 `zh`、`zh-Hant` 和 `en`。脚本核对全部源文件的 SHA-256、逐项校验码点和限定形式。应用正常构建和输入不需要下载这些文件。
+
+`Tools/Emoji/train.py` 合并上述数据与项目维护的 `Data/Emoji/modern.tsv`，按字和相邻双字学习表情关联权重，与检索键一起写入应用资源 `emoji.kbi`。重新生成词表后，执行 `python3 -B Tools/Emoji/train.py` 更新该文件。训练不读取个人输入记录。
+
 ## 英文词表和系统资源
 
 `Data/english.txt` 是项目维护的英文常用词和技术名称列表。可选的系统词典 `/usr/share/dict/words` 由输入法在运行时读取，仓库与应用包不包含该词典。输入菜单符号由构建脚本从本机系统获取，项目自己的应用图标源文件独立保存在 `Packaging/keyboard.icon/`。
@@ -351,7 +361,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-## Unicode Unihan 与 CLDR
+## Unicode Unihan、Emoji 与 CLDR
 
 ```
 UNICODE LICENSE V3

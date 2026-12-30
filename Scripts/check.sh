@@ -13,6 +13,7 @@ for key in CFBundleIconFile CFBundleIconName; do
     test "$(plutil -extract "$key" raw -o - "$info")" = "$(plutil -extract "$key" raw -o - build/icons.plist)"
 done
 test -s "$res/Assets.car"
+cmp Sources/KeyboardPinyin/Resources/emoji.kbi "$res/emoji.kbi"
 cmp Data/Language/contexts.kbl "$res/contexts.kbl"
 cmp Data/Language/next.kbw "$res/next.kbw"
 cmp Data/Language/links.kbt "$res/links.kbt"

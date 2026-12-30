@@ -135,3 +135,34 @@ guard !encoded.isEmpty, encoded == expected else {
     exit(1)
 }
 print("笔顺核验通过，共 \(encoded.count) 字、\(strokeCount) 组编码")
+
+// Exercise the actual decoder, not only the compiled search keys. An alias
+// may compete with a Pinyin homophone or a long list of chat suggestions.
+let emojiSource = try String(contentsOfFile: "Data/Emoji/unicode.tsv", encoding: .utf8)
+let sequences = emojiSource.split(separator: "\n")
+guard sequences.count == 3972, PinyinEngine.hasEmojiData else {
+    print("Emoji 资源不完整")
+    exit(1)
+}
+let search = try PinyinEngine(lexicon: Lexicon(url: URL(filePath: "build/pinyin.kbd")))
+search.languageModel = pinyin.languageModel
+search.strokes = strokes
+_ = search.loadContextModel(in: URL(filePath: "build"))
+for (column, label) in [(6, "中文名全拼"), (3, "规范化英文名")] {
+    var first = 0
+    for line in sequences {
+        let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+        let input = fields[column].prefix { $0 != "|" }.lowercased().filter { $0.isLetter || $0.isNumber }
+        let spelling = search.convert(input)
+        let tab = search.refine(Conversion(markedText: input, candidates: spelling.candidates, match: spelling.match),
+                                tone: 0, category: .emoji)
+        guard tab.candidates.count == sequences.count,
+              let hit = tab.candidates.prefix(9).firstIndex(where: { $0.text.utf8.elementsEqual(fields[0].utf8) }),
+              tab.candidates[hit].consumed == input.count else {
+            print("Emoji 前九项缺少", fields[0], label, input)
+            exit(1)
+        }
+        if hit == 0 { first += 1 }
+    }
+    print("Emoji \(label)共 \(sequences.count) 项，首位 \(first)，全部命中前九项")
+}

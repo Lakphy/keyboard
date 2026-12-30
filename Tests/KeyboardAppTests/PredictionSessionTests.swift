@@ -167,6 +167,7 @@ struct PredictionActionTests {
             tian qi\t天气\t950
             mi ma\t密码\t940
             pan yan\t攀岩\t950
+            sheng ri kuai le\t生日快乐\t950
             """, to: file)
         runtime = try Runtime(lexicon: Lexicon(url: file), testMode: true, testDirectory: directory,
                               testPredictor: predictor)
@@ -319,6 +320,25 @@ struct PredictionActionTests {
         runtime.preferences.localQwenEnabled = true
         let clock = ManualPredictionScheduler(predictor)
         return (InputSession(client: editor, runtime: runtime, predictionScheduler: clock), clock)
+    }
+
+    @Test func emojiFollowTheTextWinnerWithoutEnteringTheLocalScorer() async throws {
+        let (target, clock) = try modelSession()
+        defer { target.hide(); predictor.stop(); cleanup() }
+        type("shengrikuaile", into: target)
+        #expect(target.composition.candidates.prefix(3).map(\.text) == ["生日快乐", "🎂", "🎉"])
+        target.send(.space)
+        try await clock.advance(by: 90)
+        #expect(predictor.requests == ["生日快乐"])
+        #expect(!predictor.fallback.isEmpty)
+        #expect(predictor.fallback.allSatisfy { $0.unicodeScalars.allSatisfy { $0.properties.isIdeographic } })
+        try await clock.advance(by: 65)
+        let row = try #require(runtime.panel.predictions(for: target))
+        #expect(row.cells.map(\.text) == ["模型已返回", "🎂", "🎉"])
+        #expect(target.send(.cycleTone))
+        #expect(target.send(.character("3")))
+        #expect(editor.inserted == "生日快乐🎉")
+        #expect(target.composition.context.isEmpty)
     }
 
     @Test func aSlowLocalModelNeverHoldsUpTheRowOrReplacesItLater() async throws {

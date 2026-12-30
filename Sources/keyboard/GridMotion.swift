@@ -12,7 +12,7 @@ struct GridMotion: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static func rows(in layout: CandidateLayout, first: Int) -> ArraySlice<CandidateLayout.Row> {
-        layout.rows[window(count: layout.rows.count, first: first, expanded: layout.expanded)]
+        layout.rows.window(window(count: layout.rows.count, first: first, expanded: layout.expanded))
     }
 
     nonisolated static func window(count: Int, first: Int, expanded: Bool) -> Range<Int> {

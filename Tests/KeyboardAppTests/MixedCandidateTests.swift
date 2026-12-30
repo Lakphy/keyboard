@@ -45,6 +45,16 @@ struct MixedCandidateTests {
         #expect(result.candidates.last?.consumed == 2)
     }
 
+    @Test func exactEnglishLeaderKeepsItsEmojiAheadOfCompletions() {
+        let english = EnglishEngine(vocabulary: "coffee coffees")
+        let row = Conversion(markedText: "co f fe e", candidates: [
+            Candidate("从", consumed: 2), Candidate("☕", consumed: 6, isSupplementary: true)
+        ])
+        let result = english.mixing(input: "coffee", primary: row)
+        #expect(result.candidates.map(\.text) == ["coffee", "☕", "coffees", "从"])
+        #expect(result.candidates[1] == row.candidates[1])
+    }
+
     @Test func noMixingForShortCodesBoundariesAndNumbers() {
         for input in ["h", "he", "hel'", "hel1", "HeL", "xxq"] {
             let reading = primary(.fallback)

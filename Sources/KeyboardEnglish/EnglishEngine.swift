@@ -198,7 +198,17 @@ extension EnglishEngine: CandidateMixing {
             return additions.contains(candidate.text)
         }
         let extra = additions.map { Candidate($0, consumed: count, isSupplementary: true) }
-        words.insert(contentsOf: extra, at: index)
+        if index == 0, !words.isEmpty {
+            // An English head such as "coffee" can win over a literal path.
+            // Keep its promoted Emoji next to it, ahead of word completions.
+            let symbols = words.dropFirst().prefix(2).prefix {
+                $0.isSupplementary && $0.text.unicodeScalars.first?.properties.isEmoji == true
+            }
+            words.removeSubrange(1..<(1 + symbols.count))
+            words.insert(contentsOf: [extra[0]] + symbols + extra.dropFirst(), at: 0)
+        } else {
+            words.insert(contentsOf: extra, at: index)
+        }
         return Conversion(markedText: index == 0 ? input : primary.markedText,
                           candidates: words, match: primary.match)
     }

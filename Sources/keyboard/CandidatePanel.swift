@@ -95,7 +95,7 @@ private struct CandidateStrip: View {
                     .padding(.trailing, layout.expanded && !layout.more ? layout.rowInset : 0)
                 if layout.expanded && layout.more {
                     scrollIndicator
-                } else if !layout.expanded && layout.more {
+                } else if layout.showsExpandButton {
                     Color.clear.frame(width: 1)
                     Button { action(.toggleExpansion) } label: {
                         Image(systemName: expandsUp ? "chevron.up" : "chevron.down")
@@ -191,7 +191,7 @@ private struct CandidateStrip: View {
             }
             ForEach(line.cells) { cell in
                 if closing {
-                    label(cell, active: false, light: false)
+                    label(cell, active: false, light: false, closingEmoji: layout.category == .emoji)
                 } else {
                     item(cell, active: line.id == row)
                         .animation(spacing(for: line), value: layout.expanded)
@@ -203,7 +203,8 @@ private struct CandidateStrip: View {
         .overlay(alignment: .bottom) {
             if layout.expanded, line.id >= firstVisible, line.id < min(firstVisible + 4, layout.rows.count - 1) {
                 // In a group the label spans several rows, without internal rules.
-                let endsGroup = layout.rows.indices.contains(line.id + 1) && layout.rows[line.id + 1].group != nil
+                let endsGroup = layout.grouped && layout.rows.indices.contains(line.id + 1)
+                    && layout.rows[line.id + 1].group != nil
                 Rectangle().fill(rule).frame(height: pixel)
                     .padding(.leading, layout.grouped && !endsGroup ? 28 : CandidateLayout.margin)
                     .padding(.trailing, layout.more ? 0 : CandidateLayout.margin)
@@ -243,7 +244,45 @@ private struct CandidateStrip: View {
         return Text("\(typed)\(extra)")
     }
 
-    private func label(_ cell: CandidateLayout.Cell, active: Bool, light: Bool) -> some View {
+    @ViewBuilder private func label(_ cell: CandidateLayout.Cell, active: Bool, light: Bool,
+                                    closingEmoji: Bool = false) -> some View {
+        if layout.category == .emoji || closingEmoji {
+            // Numbers occupy a gutter and never move or truncate the glyph.
+            emojiGlyph(cell, light: light)
+                .frame(width: max(1, cell.width - 14))
+                .offset(x: 2.5, y: -0.5)
+                .frame(width: cell.width, height: CandidateLayout.height)
+                .overlay(alignment: .leading) {
+                    if active {
+                        Text("\(cell.number)")
+                            .font(.system(size: 8, weight: light ? .medium : .regular))
+                            .foregroundStyle(light ? Color.white : .secondary)
+                            .padding(.leading, 6)
+                    }
+                }
+        } else {
+            wordLabel(cell, active: active, light: light)
+        }
+    }
+
+    // Unicode data can be newer than the system font. Give missing glyphs
+    // a readable label while preserving the actual sequence for insertion.
+    @ViewBuilder private func emojiGlyph(_ cell: CandidateLayout.Cell, light: Bool) -> some View {
+        if let name = cell.unsupportedEmoji {
+            Text(verbatim: name)
+                .font(.system(size: 10, weight: .medium))
+                .lineLimit(1).minimumScaleFactor(0.7)
+                .foregroundStyle(light ? Color.white : .secondary)
+                .padding(.horizontal, 2).padding(.vertical, 1)
+                .background(.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
+        } else {
+            Text(verbatim: cell.text)
+                .font(.system(size: 17))
+                .lineLimit(1).minimumScaleFactor(0.5)
+        }
+    }
+
+    private func wordLabel(_ cell: CandidateLayout.Cell, active: Bool, light: Bool) -> some View {
         let passive = layout.isPrediction && selection < 0
         let number = cell.number
         return HStack(spacing: 5) {
@@ -255,7 +294,13 @@ private struct CandidateStrip: View {
                     .frame(width: 6)
                     .offset(x: light ? 0 : 0.5)
             }
-            word(cell, light: light)
+            Group {
+                if cell.unsupportedEmoji != nil {
+                    emojiGlyph(cell, light: light)
+                } else {
+                    word(cell, light: light)
+                }
+            }
                 .font(.system(size: 16, weight: .regular))
                 .lineLimit(1).truncationMode(.middle)
                 .foregroundStyle(light ? Color.white : .primary)
@@ -278,6 +323,9 @@ private struct CandidateStrip: View {
         let chosen = selection == cell.id
         let number = cell.number
         let index = cell.id
+        let missing = cell.unsupportedEmoji != nil
+        let name = layout.category == .emoji || missing ? PinyinEngine.emojiName(cell.text) : nil
+        let spoken = name ?? cell.text
         return Button { action(.select(index)) } label: {
             label(cell, active: active, light: false)
                 .background {
@@ -289,8 +337,9 @@ private struct CandidateStrip: View {
         }
         .buttonStyle(.plain)
         .onHover { inside in hovered = inside ? index : nil }
-        .help(cell.detail.map { cell.text + "  " + $0 } ?? cell.text)
-        .accessibilityLabel(active && selection >= 0 ? "\(number)，\(cell.text)" : cell.text)
+        .help(missing ? "\(spoken) · 当前字体暂不支持，选中仍会输入原表情" :
+              (name ?? cell.detail).map { cell.text + "  " + $0 } ?? cell.text)
+        .accessibilityLabel(active && selection >= 0 ? "\(number)，\(spoken)" : spoken)
         .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }
@@ -368,6 +417,7 @@ private struct CandidateStrip: View {
     private var first = 0
     private weak var owner: AnyObject?
     private var scrolled: CGFloat = 0
+    private var scrollRevision: UInt64?
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
@@ -388,8 +438,28 @@ private struct CandidateStrip: View {
 
     override func sendEvent(_ event: NSEvent) {
         guard event.type == .scrollWheel else { super.sendEvent(event); return }
-        guard owner != nil, revision == last?.revision, layout?.isPrediction != true else { return }
-        if event.phase == .began { scrolled = 0 }
+        guard owner != nil, let last, revision == last.revision, !last.layout.isPrediction else { return }
+        // Inertia is useful in the long browser, but a flick must never
+        // scroll another query, tab or client's candidates.
+        if !event.momentumPhase.isEmpty, scrollRevision != revision { return }
+        if event.phase == .began || scrollRevision != revision {
+            scrolled = 0
+            scrollRevision = revision
+        }
+        if last.layout.category == .emoji {
+            let step = event.hasPreciseScrollingDeltas ? CandidateLayout.height : 1
+            scrolled -= event.scrollingDeltaY
+            let delta = Int(scrolled / step)
+            guard delta != 0 else { return }
+            scrolled -= CGFloat(delta) * step
+            // Multiple deltas can arrive before SwiftUI presents this frame.
+            let cursor = pending ?? last
+            if let target = cursor.layout.rows.emojiScroll(first: cursor.first, selection: cursor.selection, by: delta) {
+                first = target.first
+                action(.highlight(target.selection))
+            }
+            return
+        }
         guard event.momentumPhase.isEmpty else { return }
         scrolled += event.scrollingDeltaY
         if abs(scrolled) >= (event.hasPreciseScrollingDeltas ? 16 : 1) {
@@ -638,7 +708,7 @@ private struct CandidateStrip: View {
                                         first: update.first, action: { [weak self, revision] key in
             guard let self, self.revision == revision, self.owner != nil else { return }
             if case .scrollTo(let index) = key,
-               let target = layout.rows.firstIndex(where: { $0.cells.first?.id == index }) {
+               let target = layout.rows.indexOfRow(startingAt: index) {
                 self.first = target
                 self.action(.highlight(index))
             } else { self.action(key) }

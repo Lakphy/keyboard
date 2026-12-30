@@ -248,6 +248,12 @@ public final class Composition {
         else { conversion = contextualConversion(raw, afterDeletion: afterDeletion) }
         unfiltered = conversion
         tone = 0
+        // The Emoji browser is a live search. Editing a query should update
+        // its first row, even if the phonetic engine has no match at all.
+        if expanded, category == .emoji, !raw.isEmpty, refine(tone: 0, category: .emoji) {
+            navigating = true
+            return .refresh
+        }
         category = .frequency
         publish(conversion)
         if candidates.isEmpty { expanded = false }
@@ -256,12 +262,25 @@ public final class Composition {
 
     public func supportsCategory(_ category: CandidateCategory) -> Bool {
         guard let original = unfiltered, let engine = engine as? any CandidateRefining else { return false }
-        return !engine.refine(original, tone: tone, category: category).candidates.isEmpty
+        return !engine.refine(source(original, for: category), tone: tone, category: category).candidates.isEmpty
+    }
+
+    // A forced Emoji choice replaces exactly the active raw segment. The
+    // marked spelling can include spaces, corrected syllables or a suffix
+    // outside the user's explicitly narrowed selection.
+    private func source(_ original: Conversion, for category: CandidateCategory) -> Conversion {
+        guard category == .emoji else { return original }
+        let query = segmentEnd.map { String(raw.prefix($0)) } ?? raw
+        return Conversion(markedText: query, candidates: original.candidates, match: original.match)
     }
 
     private func refine(tone: Int, category: CandidateCategory) -> Bool {
         guard let original = unfiltered, let engine = engine as? any CandidateRefining else { return false }
-        var refined = engine.refine(original, tone: tone, category: category)
+        var refined = engine.refine(source(original, for: category), tone: tone, category: category)
+        if category == .emoji {
+            let marked = tone == 0 ? original.markedText : engine.refine(original, tone: tone, category: .frequency).markedText
+            refined = Conversion(markedText: marked, candidates: refined.candidates, match: original.match)
+        }
         // A number separates readings. If the assembled sentence has the
         // wrong first tone, offer the first reading on its own instead.
         if tone != 0, refined.candidates.isEmpty, category == .frequency,
@@ -412,7 +431,9 @@ public final class Composition {
             return finish(prefix + candidate.text + raw.dropFirst(candidate.consumed) + ".")
         }
         if candidate.consumed < raw.count {
-            return takePrefix(candidate.consumed, as: candidate.text, verbatim: false)
+            // A confirmed Emoji segment leaves the suffix in normal pinyin.
+            if category == .emoji { category = .frequency }
+            return takePrefix(candidate.consumed, as: candidate.text, verbatim: candidate.isSupplementary)
         }
         let final = prefix + candidate.text
         let input = original
@@ -711,7 +732,11 @@ public final class Composition {
             navigating = true
             if layoutRows.isEmpty {
                 let start = pageStart + direction * pageSize
-                if candidates.indices.contains(start) { selection = start }
+                if candidates.indices.contains(start) {
+                    // Fixed-width Emoji rows need no per-entry hit map.
+                    let column = category == .emoji ? selection - pageStart : 0
+                    selection = min(candidates.count - 1, start + column)
+                }
             } else {
                 let dest = rowIndex + direction
                 if layoutRows.indices.contains(dest) {
@@ -727,7 +752,6 @@ public final class Composition {
             }
         case .toggleExpansion:
             navigating = true
-            if !expanded && tone != 0 && candidates.count <= pageSize { return .refresh }
             if expanded && selection >= pageSize { selection = 0 }
             expanded.toggle()
             invalidateRows()

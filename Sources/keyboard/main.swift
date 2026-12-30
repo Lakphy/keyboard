@@ -137,6 +137,18 @@ import KeyboardPinyin
             check(editor.string == "字" && !editor.hasMarkedText())
         }
         print("离线笔画输入、通配与空格选词通过")
+        check(PinyinEngine.hasEmojiData)
+        editor.string = ""
+        editor.sample("shengrikuaile")
+        check(editor.session.composition.candidates.prefix(3).map(\.text) == ["生日快乐", "🎂", "🎉"])
+        check(editor.session.send(.toggleExpansion))
+        check(editor.session.send(.categorize(.emoji)))
+        let all = editor.session.composition.candidates
+        check(all.count == 3972)
+        let hand = "🫱🏻‍🫲🏿"
+        check(editor.session.send(.select(all.firstIndex { $0.text == hand } ?? -1)))
+        check(editor.string.utf8.elementsEqual(hand.utf8))
+        print("Emoji 排序、全量浏览与混合肤色序列上屏通过")
     }
 
     private func createMenus() {

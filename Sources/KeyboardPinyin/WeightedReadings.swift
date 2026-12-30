@@ -13,6 +13,9 @@ struct WeightedReadings {
         var mask: UInt64?
     }
     private var paths = [Path]()
+    // A spelling can plausibly be either mixed initials or a one-key repair.
+    // Keep the two competing interpretations together in the numeric row.
+    private(set) var hasCompetingRepair = false
     let count: Int
 
     init(count: Int) { self.count = count }
@@ -85,6 +88,9 @@ struct WeightedReadings {
                 item = row.remove(at: j)
             }
             at = min(at, row.count)
+            if at < 2, path.mask == nil, !item.isSupplementary, !row.isEmpty {
+                hasCompetingRepair = true
+            }
             row.insert(item, at: at)
             if at == 0 { mask = path.mask }
             next = at + 1

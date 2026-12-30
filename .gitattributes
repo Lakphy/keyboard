@@ -9,6 +9,7 @@ Data/Language/initials.tsv linguist-generated=true
 *.tsv text eol=lf
 Data/pinyin.tsv linguist-generated=true
 Data/characters.tsv linguist-generated=true
+Data/Emoji/unicode.tsv linguist-generated=true
 *.kbc binary
 *.kbn binary
 *.mlmodel binary
@@ -19,3 +20,4 @@ Data/characters.tsv linguist-generated=true
 *.kbx binary
 *.kbe binary
 *.kbj binary
+*.kbi binary

@@ -325,6 +325,7 @@ public struct CharacterCatalog: Sendable {
         guard let base = scalars.first, base.properties.isEmoji, !scalars.contains("\u{fe0e}") else { return false }
         // A bare number or '#' can be part of a keycap but is not itself emoji.
         return base.properties.isEmojiPresentation || scalars.contains("\u{fe0f}") || scalars.contains("\u{20e3}")
+            || (base.properties.isEmojiModifierBase && scalars.contains { $0.properties.isEmojiModifier })
     }
 
     public func filtered(_ words: [Candidate], tone: Int, spelling: String = "") -> [Candidate] {

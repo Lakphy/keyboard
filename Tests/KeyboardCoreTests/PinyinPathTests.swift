@@ -26,7 +26,10 @@ struct PinyinPathTests {
         let code = "woyaoyu'dingjipiao"
         let result = engine.convert(code)
         #expect(result.candidates.first == Candidate("我要预定机票", consumed: code.count))
-        #expect(result.candidates.dropFirst().first == Candidate("我要预订机票", consumed: code.count))
+        #expect(result.candidates.dropFirst().prefix(2) == [
+            Candidate("✈️", consumed: code.count, isSupplementary: true),
+            Candidate("我要预订机票", consumed: code.count)
+        ])
         #expect(!result.candidates.contains { $0.text == "我要鱼丁机票" })
         #expect(result.candidates.contains(Candidate("我要", consumed: 5)))
     }
@@ -64,6 +67,7 @@ struct PinyinPathTests {
         let original = engine.convert("shi")
         #expect(original.candidates.map(\.text) == ["食", "匙"])
         let emoji = engine.refine(original, tone: 0, category: .emoji)
-        #expect(emoji.candidates.map(\.text) == ["🍽️", "🥄"])
+        let firstPage = emoji.candidates.prefix(18).map(\.text)
+        #expect(firstPage.contains("🍽️") && firstPage.contains("🥄"))
     }
 }

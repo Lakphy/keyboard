@@ -12,7 +12,7 @@ let package = Package(
         .target(name: "KeyboardCore"),
         .target(name: "KeyboardDiagnostics"),
         .target(name: "KeyboardEnglish", dependencies: ["KeyboardCore"]),
-        .target(name: "KeyboardPinyin", dependencies: ["KeyboardCore"]),
+        .target(name: "KeyboardPinyin", dependencies: ["KeyboardCore"], resources: [.copy("Resources/emoji.kbi")]),
         .target(name: "KeyboardPreferences"),
         .executableTarget(name: "keyboard", dependencies: ["KeyboardCore", "KeyboardEnglish", "KeyboardPinyin", "KeyboardPreferences", "KeyboardDiagnostics"]),
         .executableTarget(name: "KeyboardTool", dependencies: ["KeyboardCore", "KeyboardPinyin", "KeyboardDiagnostics"]),

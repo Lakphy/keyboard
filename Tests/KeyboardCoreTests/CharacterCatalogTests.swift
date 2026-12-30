@@ -46,7 +46,7 @@ struct CharacterCatalogTests {
     }
 
     @Test func emojiRequiresEmojiPresentationAndSupportsCompositeSymbols() {
-        let emoji = ["😁", "❤️", "👩🏽‍💻", "🇨🇳", "1️⃣", "☕️", "🍎🍎"]
+        let emoji = ["😁", "❤️", "👩🏽‍💻", "🇨🇳", "1️⃣", "☕️", "🍎🍎", "✌🏽", "🏋🏻"]
         let input = words(emoji + ["", "1", "#", "©", "你好😊", "☀︎"])
         #expect(catalog.sorted(input, by: .emoji).map(\.text) == emoji)
     }
@@ -135,14 +135,15 @@ struct CharacterCatalogTests {
         #expect(session.expanded && session.category == .strokes)
         #expect(session.handle(.categorize(.emoji)) == .refresh)
         #expect(session.category == .emoji)
-        #expect(session.candidates.isEmpty)
+        #expect(session.candidates.count == 3972)
+        #expect(session.candidates.prefix(10).contains { ["🐎", "🐴"].contains($0.text) })
         #expect(session.handle(.toggleExpansion) == .refresh)
         #expect(!session.expanded && session.category == .frequency)
         #expect(session.handle(.cancel) == .clear)
         session.type("nihao")
         #expect(session.supportsCategory(.emoji))
         #expect(session.handle(.categorize(.emoji)) == .refresh)
-        #expect(session.candidates == [Candidate("👋", consumed: 5)])
+        #expect(session.candidates.first == Candidate("👋", consumed: 5, isSupplementary: true))
         #expect(session.handle(.space) == .commit("👋"))
     }
 

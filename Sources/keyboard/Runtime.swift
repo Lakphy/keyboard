@@ -52,6 +52,9 @@ import KeyboardPreferences
         english = EnglishEngine(vocabulary: vocabulary.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
             ?? "hello help world keyboard Swift SwiftUI Apple GitHub")
         if !testMode {
+            Task.detached(priority: .userInitiated) { [log = Self.log] in
+                if !PinyinEngine.hasEmojiData { log.error("Emoji index unavailable") }
+            }
             Task { [weak self] in
                 let words = await Task.detached(priority: .utility) {
                     try? EnglishDictionary(contentsOf: URL(filePath: "/usr/share/dict/words"))

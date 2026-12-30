@@ -521,7 +521,9 @@ private struct LivePredictionScheduler: PredictionScheduler {
         var words = pinyin.predictions(after: pinyin.context, limit: limit)
         usage.measure(.prediction, start: start)
         guard !words.isEmpty else { usage.record(.predictionEmpty); return }
-        if let predictor = runtime.predictor {
+        // LocalQwenRow deliberately accepts Hanzi only. Hold presentation
+        // choices outside the request and restore them only on a timely reply.
+        if let predictor = runtime.predictor, words.first?.unicodeScalars.first?.properties.isIdeographic == true {
             let scheduler = predictionScheduler
             if !predictor.isReady {
                 predictor.prewarm()
@@ -529,15 +531,19 @@ private struct LivePredictionScheduler: PredictionScheduler {
                 // A late prediction must never delay the first frame or replace
                 // a row that the user has already seen. This task owns its own
                 // cancellation and can be abandoned even if the GPU is stalled.
+                let text = words.filter { $0.unicodeScalars.first?.properties.isIdeographic == true }
+                let symbols = words.filter { $0.unicodeScalars.first?.properties.isIdeographic != true }
                 var enriched: [String]?
-                let scoring = scheduler.schedule { [weak self, words, context = pinyin.context] in
+                let scoring = scheduler.schedule { [weak self, context = pinyin.context] in
                     guard !Task.isCancelled, self?.anchor == anchor, self?.isAtAnchor == true,
                           self?.runtime.predictor === predictor else { return }
                     let remaining = scheduler.now.duration(to: display)
                     guard remaining > .milliseconds(15) else { return }
-                    let result = await predictor.predict(after: context, candidates: words, timeout: remaining)
+                    let result = await predictor.predict(after: context, candidates: text, timeout: remaining)
                     if !Task.isCancelled, !result.isEmpty, scheduler.now < display {
-                        enriched = Array(result.prefix(limit))
+                        var combined = result
+                        combined.insert(contentsOf: symbols, at: 1)
+                        enriched = Array(combined.prefix(limit))
                     }
                 }
                 defer { scoring.cancel() }
@@ -649,7 +655,8 @@ private struct LivePredictionScheduler: PredictionScheduler {
         case .refresh:
             let display = composition.display
             let marked = !composition.isWordCompletion && !composition.isLiteral && display.utf8.contains(UInt8(ascii: "v"))
-                && composition.candidates.first?.isSupplementary != true && engine.language == "zh-Hans"
+                && (composition.category == .emoji || composition.candidates.first?.isSupplementary != true)
+                && engine.language == "zh-Hans"
                 ? display.replacingOccurrences(of: "lv", with: "lü").replacingOccurrences(of: "nv", with: "nü") : display
             let caret = composition.markedCaret
             let textChanged = lastMarked != marked
@@ -663,7 +670,8 @@ private struct LivePredictionScheduler: PredictionScheduler {
             // at the start of the marked text and does not count as typing.
             var screen: NSScreen?
             var resolveCaret: (() -> NSRect?)?
-            if textChanged {
+            if textChanged && !composition.expanded && composition.candidates.isEmpty { lastCaret = nil }
+            if textChanged || (composition.expanded && lastCaret == nil) {
                 if composition.expanded || !composition.candidates.isEmpty {
                     // A single screen fixes the available width before IMK
                     // reports the caret. Coalesce this client round trip with
