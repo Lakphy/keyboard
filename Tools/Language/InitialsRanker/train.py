@@ -94,15 +94,21 @@ def samples():
                     context = (context + word)[-12:] if re.fullmatch('[一-鿿]+', word) else ''
 
 
-if __name__ == '__main__':
+def compile_ranker(main, output):
+    """Build the Swift shortlist shared by the linear and neural trainers."""
     modules = """Lexicon ContinuationLexicon SpellingPrefixes ContinuationMemory ContinuationIndex
         InitialsRanking InitialsDomains InitialsContinuation TopicIndex AssociationModel WordLinkIndex
-        ContinuationRanking InitialsIndex InitialsRanker NeuralRanker InitialsGrammar""".split()
+        ContinuationRanking InitialsIndex InitialsRanker NeuralRanker InitialsGrammar
+        LearningStore ExpertRanker""".split()
     sources = [ROOT / 'Sources/KeyboardPinyin' / (m + '.swift') for m in modules]
+    subprocess.run(['swiftc', '-O', '-whole-module-optimization', *sources, main,
+                    '-o', output], cwd=ROOT, check=True)
+
+
+if __name__ == '__main__':
     with tempfile.TemporaryDirectory(dir=WORK) as temporary:
         exe = Path(temporary) / 'fit'
-        subprocess.run(['swiftc', '-O', '-whole-module-optimization', *sources, HERE / 'main.swift',
-                        '-o', exe], check=True)
+        compile_ranker(HERE / 'main.swift', exe)
         with tempfile.TemporaryFile(dir=temporary, mode='w+', encoding='utf-8') as data:
             for item in samples():
                 print(*item, sep='\t', file=data)

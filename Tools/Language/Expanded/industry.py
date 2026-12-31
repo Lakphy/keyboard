@@ -3,6 +3,7 @@ from argparse import ArgumentParser
 from pathlib import Path
 from hashlib import sha256
 import json
+import os
 import re
 import subprocess
 import sys
@@ -22,7 +23,7 @@ def read(source, path, fetch):
     limit = int(size)
     part = path / (domain + '.prefix')
     if not part.is_file() or part.stat().st_size != limit:
-        if not fetch:
+        if not fetch or os.environ.get("KEYBOARD_OFFLINE") == "1":
             raise FileNotFoundError(part)
         subprocess.run(['curl', '-fsSL', '--retry', '3', '-r', f'0-{limit - 1}',
                         '--max-filesize', str(limit), BASE + relative, '-o', part], check=True)

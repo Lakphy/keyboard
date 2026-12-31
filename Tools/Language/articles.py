@@ -1,6 +1,7 @@
 """Optional offline training input. See THIRD_PARTY_NOTICES.md for attribution."""
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import re
 from corpus import ROOT
@@ -48,6 +49,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--fetch', action='store_true')
     args = parser.parse_args()
+    if args.fetch and os.environ.get("KEYBOARD_OFFLINE") == "1":
+        parser.error("--fetch is disabled in offline mode")
     WORK.mkdir(parents=True, exist_ok=True)
     for name, (url, digest) in SOURCES.items():
         path = WORK / name

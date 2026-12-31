@@ -1,6 +1,7 @@
 """Rebuild the pruned training counts. No tokenizer or third-party runtime."""
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -24,6 +25,8 @@ def fetch(root, name):
     base, digest = SOURCES[name]
     file = root / name
     if not file.is_file():
+        if os.environ.get("KEYBOARD_OFFLINE") == "1":
+            raise FileNotFoundError(f"Missing {file}. Run make offline-stage to restore training files.")
         with urllib.request.urlopen(base + name, timeout=180) as response, tempfile.NamedTemporaryFile(dir=root, delete=False) as local:
             shutil.copyfileobj(response, local)
         Path(local.name).replace(file)

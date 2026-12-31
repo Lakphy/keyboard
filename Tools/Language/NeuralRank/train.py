@@ -8,7 +8,8 @@ from tempfile import TemporaryDirectory
 import samples
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[2]
+sys.path.insert(0, str(HERE.parent))
+from InitialsRanker.train import ROOT, compile_ranker
 
 
 def call(*args, **options):
@@ -16,11 +17,7 @@ def call(*args, **options):
 
 
 def compile_tools(stage):
-    modules = """Lexicon ContinuationLexicon SpellingPrefixes ContinuationMemory ContinuationIndex
-        InitialsRanking InitialsDomains InitialsContinuation TopicIndex AssociationModel WordLinkIndex
-        ContinuationRanking InitialsIndex InitialsRanker NeuralRanker InitialsGrammar""".split()
-    files = [ROOT / 'Sources/KeyboardPinyin' / (m + '.swift') for m in modules]
-    call('swiftc', '-O', '-whole-module-optimization', *files, HERE / 'main.swift', '-o', stage / 'collect')
+    compile_ranker(HERE / 'main.swift', stage / 'collect')
     call('clang++', '-O3', '-std=c++17', '-ffast-math', '-Wno-psabi', HERE / 'train.cpp', '-o', stage / 'fit')
 
 

@@ -56,3 +56,9 @@ phrases.json
 
 # Local release archives
 /dist/
+
+# Extracted training files and private exports. The checksum manifest is tracked.
+/OfflineData/files/
+*.bundle
+*.bundle.sha256
+/OfflineData/*.tmp

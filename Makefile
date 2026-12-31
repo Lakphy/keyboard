@@ -8,7 +8,7 @@ BIN := .build/release
 all: app
 
 compile:
-	swift build --configuration release
+	swift build $(KEYBOARD_SWIFT_FLAGS) --configuration release
 
 $(BUILD):
 	mkdir -p $(BUILD)
@@ -41,7 +41,7 @@ test:
 	python3 -B Tools/Emoji/train.py --check
 	python3 -B -m unittest discover -s Tests/Release
 	# AppKit animation tests need main-thread display ticks during their deadlines.
-	swift test --no-parallel
+	swift test $(KEYBOARD_SWIFT_FLAGS) --no-parallel
 
 check: app
 	./Scripts/check.sh
@@ -80,3 +80,27 @@ enable: app
 
 status:
 	xcrun swift Tools/Register.swift --status
+
+.PHONY: offline-check offline-restore offline-stage offline-verify offline-models offline-export
+offline-check:
+	python3 -B Tools/Offline/archive.py verify
+
+offline-restore:
+	python3 -B Tools/Offline/archive.py restore
+
+offline-stage:
+	python3 -B Tools/Offline/archive.py stage
+
+offline-verify:
+	Tools/Offline/run.sh python3 -B -m unittest discover -s Tests/Offline
+	Tools/Offline/run.sh $(MAKE) verify
+
+offline-models: offline-restore
+	Tools/Offline/run.sh build/offline-env/train/bin/python -B Tools/Offline/lexicon_check.py
+	Tools/Offline/run.sh build/offline-env/train/bin/python -B Tools/Offline/tables_check.py
+	Tools/Offline/run.sh build/offline-env/train/bin/python -B Tools/Offline/model_check.py
+	Tools/Offline/run.sh Tools/Offline/retrieval_check.sh
+	Tools/Offline/run.sh Tools/Offline/neural_check.sh
+
+offline-export:
+	python3 -B Tools/Offline/archive.py export --output "$(or $(OUTPUT),OfflineData/keyboard.bundle)"

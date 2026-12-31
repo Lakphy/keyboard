@@ -7,7 +7,10 @@ import re
 import unicodedata
 import zipfile
 from pathlib import Path
+from typing import Optional
 from urllib.request import urlopen
+
+from local_inputs import source_directory
 
 DATA = Path(__file__).resolve().parents[2] / "Data"
 # This version preserves the common simplified stroke counts for 艹, 辶
@@ -22,9 +25,12 @@ IDS = (
 )
 
 
-def fetch(url: str, checksum: str) -> bytes:
-    with urlopen(url, timeout=90) as response:
-        raw = response.read()
+def fetch(url: str, checksum: str, directory: Optional[Path] = None) -> bytes:
+    if directory is not None:
+        raw = (directory / Path(url).name).read_bytes()
+    else:
+        with urlopen(url, timeout=90) as response:
+            raw = response.read()
     if hashlib.sha256(raw).hexdigest() != checksum:
         raise ValueError(f"Unexpected checksum for {url}")
     return raw
@@ -35,9 +41,9 @@ def tone(reading: str) -> int:
     return next((marks[c] for c in unicodedata.normalize("NFD", reading) if c in marks), 0)
 
 
-def properties(chars: set[str]) -> dict[str, dict[str, str]]:
+def properties(chars: set[str], directory: Optional[Path] = None) -> dict[str, dict[str, str]]:
     values = {char: {} for char in chars}
-    with zipfile.ZipFile(io.BytesIO(fetch(*UNIHAN))) as archive:
+    with zipfile.ZipFile(io.BytesIO(fetch(*UNIHAN, directory))) as archive:
         for filename in ["Unihan_IRGSources.txt", "Unihan_Readings.txt"]:
             for line in archive.read(filename).decode("utf-8").splitlines():
                 if not line.startswith("U+"):
@@ -71,9 +77,9 @@ def valid_ids(sequence: str) -> bool:
     return pending == 0
 
 
-def decompositions() -> dict[str, str]:
+def decompositions(directory: Optional[Path] = None) -> dict[str, str]:
     result = {}
-    for row in fetch(*IDS).decode("utf-8").splitlines():
+    for row in fetch(*IDS, directory).decode("utf-8").splitlines():
         char, primary, *_ = row.split("\t")
         # The first primary sequence is the default glyph. Strip layout
         # details and variant tags instead of merging distinct regional forms.
@@ -93,11 +99,12 @@ def decompositions() -> dict[str, str]:
 
 
 def main() -> None:
+    directory = source_directory(__doc__, "inputs/lexicon")
     with (DATA / "pinyin.tsv").open(encoding="utf-8") as lexicon:
         chars = {c for row in lexicon if not row.startswith("#")
                  for c in row.split("\t")[1] if c == "〇" or "㐀" <= c <= "鿿"}
-    values = properties(chars)
-    ids = decompositions()
+    values = properties(chars, directory)
+    ids = decompositions(directory)
     rows = []
     for char in sorted(chars):
         fields = values[char]

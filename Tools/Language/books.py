@@ -11,6 +11,7 @@ All downloads, byte ranges, intermediate files and output stay in the build tree
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import os
 from pathlib import Path
 import subprocess
 import time
@@ -53,7 +54,7 @@ def fetch(index, jobs, offline):
         if path.stat().st_size != size or digest(path) != expected:
             raise ValueError(f'Checksum mismatch for {path}')
         return path
-    if offline:
+    if offline or os.environ.get("KEYBOARD_OFFLINE") == "1":
         raise FileNotFoundError(f'Offline mode requires {path}')
     url = SOURCE + path.name
 

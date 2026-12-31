@@ -26,7 +26,7 @@ verify() { [[ -f "$1" && ! -L "$1" && $(shasum -a 256 "$1" | cut -d" " -f1) == "
 obtain() {
     local name="$1" digest="$2" url="$3"
     if verify "$cache/$name" "$digest"; then return; fi
-    if [[ $fetch != true ]]; then
+    if [[ $fetch != true || ${KEYBOARD_OFFLINE:-0} == 1 ]]; then
         echo "Missing or incorrect $name. Use --fetch for the explicit download." >&2
         exit 1
     fi

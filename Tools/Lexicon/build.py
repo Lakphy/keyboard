@@ -4,7 +4,6 @@
 import hashlib
 import json
 import re
-import sys
 import unicodedata
 from pathlib import Path
 from typing import Optional
@@ -12,6 +11,7 @@ from urllib.request import urlopen
 
 import collocations
 import domains
+from local_inputs import source_directory
 
 HERE = Path(__file__).resolve().parent
 OUTPUT = HERE.parents[1] / "Data" / "pinyin.tsv"
@@ -107,9 +107,7 @@ def build(directory: Optional[Path] = None) -> dict[tuple[str, str], int]:
 
 
 def main() -> None:
-    if len(sys.argv) > 2:
-        raise SystemExit("Usage: python3 Tools/Lexicon/build.py [local-source-directory]")
-    entries = build(Path(sys.argv[1]) if len(sys.argv) == 2 else None)
+    entries = build(source_directory(__doc__, "build/lex-expansion"))
     rows = sorted(entries.items(), key=lambda row: (-row[1], row[0]))
     notice = "# Modified for keyboard from Rime pinyin-simp (Apache-2.0) and other sources. See THIRD_PARTY_NOTICES.md.\n"
     text = notice + "".join(f"{code}\t{word}\t{weight}\n" for (code, word), weight in rows)

@@ -1,11 +1,12 @@
 """Generate the spelling supplement for contextual, whole-word initials.
 
 Use Python 3.9+ and pyarrow 20 after corpus.py and articles.py. With --fetch,
-download missing public dictionaries. Otherwise read the pinned versions from
-the directory passed on the command line or the default build/v5lex directory.
+download missing public dictionaries to the working directory. Otherwise use
+the supplied directory, the archived inputs, or the local build/v5lex directory.
 """
 from argparse import ArgumentParser
 from hashlib import sha256
+import os
 from pathlib import Path
 import re
 import struct
@@ -15,10 +16,11 @@ from tempfile import TemporaryDirectory
 
 from build import download
 import domains
+from local_inputs import local_path
 
 ROOT = Path(__file__).resolve().parents[2]
 TABLE = ROOT / 'Data/Language/initials.tsv'
-FREQUENCIES = ROOT / 'build/association/counts.bin'
+FREQUENCIES = local_path('build/association/counts.bin')
 
 # THUOCL (MIT), same release as domains.py. Thresholds refer to document
 # frequencies in the individual source collections, not to usage as an IME.
@@ -195,7 +197,7 @@ def labels(directory, fetch):
     from pyarrow.parquet import ParquetFile
 
     table = {}
-    conversions = ROOT / 'build/v4/input/ts.txt'
+    conversions = local_path('build/v4/input/ts.txt')
     if sha256(conversions.read_bytes()).hexdigest() != '6b5a0a799bea2bb22c001f635eaa3fc2904310f0c08addbff275477a80ecf09a':
         raise ValueError('Unexpected character conversion table')
     for row in conversions.read_text(encoding='utf-8').splitlines():
@@ -224,7 +226,7 @@ def labels(directory, fetch):
 
 def wiki_counts(directory):
     """Recount only the existing 100,000-article training stream."""
-    source = ROOT / 'build/v4/input/zh.txt'
+    source = local_path('build/v4/input/zh.txt')
     fingerprint = sha256()
     with source.open('rb') as f:
         for chunk in iter(lambda: f.read(1 << 20), b''):
@@ -233,7 +235,8 @@ def wiki_counts(directory):
         raise ValueError('Run Tools/Language/articles.py to build the pinned article stream')
     if sys.byteorder != 'little':
         raise ValueError('The offline counter requires a little-endian machine')
-    with TemporaryDirectory(dir=directory) as temp:
+    # The archived dictionaries may be on a read-only volume.
+    with TemporaryDirectory() as temp:
         stage = Path(temp)
         subprocess.run(['clang++', '-O3', '-std=c++17', ROOT / 'Tools/Language/count.cpp',
                         '-o', stage / 'count'], check=True)
@@ -345,10 +348,16 @@ def candidates(directory, fetch):
 
 def main():
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument('directory', nargs='?', type=Path, default=ROOT / 'build/v5lex')
+    parser.add_argument('directory', nargs='?', type=Path)
+    parser.add_argument('--offline', action='store_true', help='Require local inputs, never download')
     parser.add_argument('--fetch', action='store_true', help='Download missing dictionaries only')
     args = parser.parse_args()
-    args.directory.mkdir(exist_ok=True, parents=True)
+    if args.fetch and (args.offline or os.environ.get('KEYBOARD_OFFLINE') == '1'):
+        parser.error('--fetch cannot be used in offline mode')
+    if args.directory is None:
+        args.directory = ROOT / 'build/v5lex' if args.fetch else local_path('build/v5lex')
+    if args.fetch:
+        args.directory.mkdir(exist_ok=True, parents=True)
     readings = base_lexicon()
     weights = {}
     for term, weight in candidates(args.directory, args.fetch):

@@ -3,10 +3,11 @@
 
 import hashlib
 import json
-import sys
 from pathlib import Path
 from typing import Optional
 from urllib.request import urlopen
+
+from local_inputs import source_directory
 
 DATA = Path(__file__).resolve().parents[2] / "Data"
 EMOJI = "https://www.unicode.org/Public/18.0.0/emoji/emoji-test.txt"
@@ -173,9 +174,7 @@ def row(glyph: str, group: str, name: str, labels: list[dict], readings: dict[st
 
 
 def main() -> None:
-    if len(sys.argv) > 2:
-        raise SystemExit("Usage: python3 Tools/Lexicon/emoji.py [local-source-directory]")
-    directory = Path(sys.argv[1]) if len(sys.argv) == 2 else None
+    directory = source_directory(__doc__, "build/emoji")
     entries = repertoire(directory)
     labels = [annotations(lang, directory) for lang in ("zh", "zh-Hant", "en")]
     readings = pronunciations()

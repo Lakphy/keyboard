@@ -2,10 +2,11 @@
 """Generate Data/strokes.tsv from pinned Conway Stroke Data and the bundled lexicon."""
 
 import hashlib
-import sys
 from pathlib import Path
 from typing import Optional
 from urllib.request import urlopen
+
+from local_inputs import source_directory
 
 DATA = Path(__file__).resolve().parents[2] / "Data"
 REVISION = "9cc6aab87b41a7ffe81734520f2ae01a0fc898dc"
@@ -28,9 +29,7 @@ def source_lines(name: str, directory: Optional[Path]) -> list[str]:
 
 
 def main() -> None:
-    if len(sys.argv) > 2:
-        raise SystemExit("Usage: python3 Tools/Lexicon/strokes.py [local-source-directory]")
-    directory = Path(sys.argv[1]) if len(sys.argv) == 2 else None
+    directory = source_directory(__doc__, "inputs/lexicon")
     with (DATA / "characters.tsv").open(encoding="utf-8") as catalog:
         weights = {row.split("\t", 1)[0]: 0 for row in catalog}
     with (DATA / "pinyin.tsv").open(encoding="utf-8") as lexicon:

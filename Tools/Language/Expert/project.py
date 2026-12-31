@@ -5,6 +5,7 @@ import argparse
 import gzip
 from itertools import islice
 import json
+import os
 import re
 import sys
 import tempfile
@@ -33,6 +34,8 @@ def prepare(folder, training=False):
                                   ('model.json','model.json',CONFIG)]:
         dest = folder / local
         if not dest.exists():
+            if os.environ.get("KEYBOARD_OFFLINE") == "1":
+                raise FileNotFoundError(f"Missing {dest}. Restore the archived teacher first.")
             with tempfile.TemporaryDirectory(dir=folder) as tmp:
                 candidate = Path(tmp)/local
                 with urlopen(URL+remote+'?download=true', timeout=180) as response:
