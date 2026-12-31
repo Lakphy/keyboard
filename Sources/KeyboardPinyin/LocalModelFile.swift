@@ -31,6 +31,12 @@ final class LocalModelFile<Snapshot: Sendable>: Sendable {
 
     func flush() { queue.sync { savePending() } }
 
+    // Explicit edits need an immediate error if persistence fails.
+    func replace(_ snapshot: Snapshot) throws {
+        pending.withLock { $0 = nil }
+        try queue.sync { try store(snapshot) }
+    }
+
     func clear() throws {
         pending.withLock { $0 = nil }
         try queue.sync {
@@ -43,15 +49,17 @@ final class LocalModelFile<Snapshot: Sendable>: Sendable {
 
     private func savePending() {
         guard let snapshot = pending.withLock({ s in defer { s = nil }; return s }) else { return }
-        do {
-            if let data = try encode(snapshot) {
-                try write(data)
-            } else {
-                try access(create: false) { folder, name in try remove(name, from: folder) }
-            }
-        } catch {
+        do { try store(snapshot) } catch {
             Logger(subsystem: "org.lakphy.inputmethod.keyboard", category: "learning")
                 .error("无法保存本机个性化记录")
+        }
+    }
+
+    private func store(_ snapshot: Snapshot) throws {
+        if let data = try encode(snapshot) {
+            try write(data)
+        } else {
+            try access(create: false) { folder, name in try remove(name, from: folder) }
         }
     }
 

@@ -22,6 +22,13 @@ REFS = "refs/keyboard/offline/"
 GROUPS = {"lexicon": "lexicon.txt", "language": "language.txt",
           "evaluation": "language-eval.txt", "environment": "environment.txt",
           "experiments": "experiments.txt"}
+# A view of the existing language snapshot. Exclude the historical runtime,
+# experiments and evaluation data when staging inputs for a release build.
+QWEN_INPUTS = {"build/v19/qwen/" + name for name in (
+    "model.gguf", "library.tar.gz", "include/llama.h", "include/gguf.h",
+    "include/ggml.h", "include/ggml-alloc.h", "include/ggml-backend.h",
+    "include/ggml-cpu.h", "include/ggml-opt.h",
+)}
 # Never download missing Git objects in a partial clone.
 GIT_ENV = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1")
 
@@ -345,9 +352,12 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("capture", "verify", "restore", "stage", "export", "info"))
-    parser.add_argument("--group", action="append", choices=GROUPS)
+    parser.add_argument("--group", action="append", choices=(*GROUPS, "qwen"),
+                        help="select stored groups or just the qwen build inputs")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if args.group and args.action in ("capture", "export"):
+        parser.error(f"{args.action} always includes the entire snapshot, remove --group")
     if args.action == "capture":
         return capture()
     doc, target = load()
@@ -355,7 +365,11 @@ def main():
         if args.output is None:
             parser.error("export requires --output /path/to/backup.bundle")
         return export_bundle(target, args.output.absolute())
-    rows = [r for r in doc["files"] if not args.group or r["group"] in args.group]
+    groups = set(args.group or ())
+    inputs = QWEN_INPUTS if "qwen" in groups else set()
+    if inputs and not inputs.issubset(r["path"] for r in doc["files"]):
+        raise ValueError("Snapshot lacks the full set of Qwen build inputs")
+    rows = [r for r in doc["files"] if not groups or r["group"] in groups or r["path"] in inputs]
     print(f"{target}\n{len(doc['app'])} app resources, {len(rows)} archive entries, "
           f"{sum(r['size'] for r in rows):,} bytes", flush=True)
     if args.action != "info":

@@ -6,6 +6,26 @@ struct ContinuationMemoryTests {
     private let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
     private let baseline = ["徒步", "爬山", "露营", "攀岩", "散步"]
 
+    @Test func protectedPrefixFollowsTheCurrentRowAndResetsOnEmptyQueries() throws {
+        let engine = PinyinEngine(lexicon: try testLexicon("zhong hua ren min gong he guo\t中华人民共和国\t600"))
+        #expect(engine.predictions(after: "中华人民", limit: 9).first == "共和国")
+        #expect(engine.protectedContinuationPrefix == 1)
+        engine.learningEnabled = true
+        engine.continuationMemory = ContinuationMemory()
+        for _ in 0..<2 { engine.recordContinuation(after: "修改桌面", text: "布局") }
+        #expect(engine.predictions(after: "修改桌面", limit: 9).first == "布局")
+        #expect(engine.protectedContinuationPrefix == 1)
+        var protection = 0
+        _ = engine.continuationMemory?.predictions(after: "修改桌面", baseline: ["布局", "背景"],
+                                                   limit: 9, protectedPrefix: &protection)
+        #expect(protection == 1)
+        _ = engine.predictions(after: "", limit: 9)
+        #expect(engine.protectedContinuationPrefix == 0)
+        engine.learningEnabled = false
+        _ = engine.predictions(after: "修改桌面", limit: 9)
+        #expect(engine.protectedContinuationPrefix == 0)
+    }
+
     @Test func abbreviationEvidenceCountsOnlyDirectConfirmationsEvenAfterReload() {
         let memory = ContinuationMemory(url: file)
         defer { memory.clear() }

@@ -29,26 +29,41 @@ import KeyboardPreferences
     private var lastPhrases: [UserPhrase] = []
 
     init(lexicon: Lexicon, testMode: Bool = false, englishVocabulary: URL? = nil, testDirectory: URL? = nil,
-         diagnosticsAllowed: Bool = true, testPredictor: (any LocalContinuationPredictor)? = nil) {
-        let directory = testMode ? (testDirectory ?? URL.temporaryDirectory.appending(path: UUID().uuidString))
-            : URL.applicationSupportDirectory.appending(path: "keyboard", directoryHint: .isDirectory)
-        self.diagnosticsAllowed = diagnosticsAllowed && (!testMode || testDirectory != nil)
+         preview: Bool = false, resources: Bundle = .main, testPredictor: (any LocalContinuationPredictor)? = nil) {
+        let directory = testDirectory ?? (testMode || preview
+            ? URL.temporaryDirectory.appending(path: UUID().uuidString)
+            : URL.applicationSupportDirectory.appending(path: "keyboard", directoryHint: .isDirectory))
+        self.diagnosticsAllowed = !preview && (!testMode || testDirectory != nil)
         let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
         diagnostics = UsageRecorder(directory: directory, build: build)
-        preferences = PreferenceStore(directory: directory)
-        qwen = testMode ? testPredictor : LocalQwen.shared
+        preferences = preview ? .preview() : PreferenceStore(directory: directory)
+        qwen = testMode || preview ? testPredictor : LocalQwen.shared
         preferences.qwenAvailable = qwen?.isAvailable == true
+        if let model = qwen as? LocalQwen {
+            model.stateChanged = { [weak preferences] state in
+                preferences?.qwenStatus = switch state {
+                case .idle: "千问已休眠，继续输入中文时自动唤醒。"
+                case .warming: "千问正在后台预热，可以直接打字。"
+                case .ready: "千问已就绪，正在本机运行。"
+                case .unavailable: "千问暂时不可用，已切回基础候选，稍后自动重试。"
+                }
+            }
+        }
         learning = LearningStore(url: directory.appending(path: "learned.json"))
         continuationFile = directory.appending(path: "continuations.json")
         profileFile = directory.appending(path: "topic-profiles.json")
         engine = PinyinEngine(lexicon: lexicon, learning: learning)
-        if let model = Bundle.main.url(forResource: "contexts", withExtension: "kbl") {
+        if !preview {
+            do { try engine.candidatePreferences.open(in: directory) }
+            catch { preferences.reportLearningError("无法读取候选词偏好，已暂停右键编辑。请检查数据目录。") }
+        }
+        if let model = resources.url(forResource: "contexts", withExtension: "kbl") {
             engine.languageModel = try? AssociationModel(url: model)
             if !engine.loadContextModel(in: model.deletingLastPathComponent()) {
                 Self.log.error("Long-context model unavailable")
             }
         }
-        let vocabulary = englishVocabulary ?? Bundle.main.url(forResource: "english", withExtension: "txt")
+        let vocabulary = englishVocabulary ?? resources.url(forResource: "english", withExtension: "txt")
         english = EnglishEngine(vocabulary: vocabulary.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
             ?? "hello help world keyboard Swift SwiftUI Apple GitHub")
         if !testMode {
@@ -63,7 +78,7 @@ import KeyboardPreferences
                 self?.english.dictionary = words
             }
         }
-        if let url = Bundle.main.url(forResource: "characters", withExtension: "tsv") {
+        if let url = resources.url(forResource: "characters", withExtension: "tsv") {
             // Keep startup and first key handling independent of optional metadata.
             Task { [weak self] in
                 let catalog = await Task.detached(priority: .utility) { try? CharacterCatalog(url: url) }.value
@@ -71,7 +86,7 @@ import KeyboardPreferences
                 self?.engine.catalog = catalog
             }
         }
-        if let url = Bundle.main.url(forResource: "strokes", withExtension: "tsv") {
+        if let url = resources.url(forResource: "strokes", withExtension: "tsv") {
             Task { [weak self] in
                 let index = await Task.detached(priority: .utility) { try? StrokeIndex(url: url) }.value
                 if index == nil { Self.log.error("Stroke index failed to load") }
@@ -80,6 +95,11 @@ import KeyboardPreferences
         }
         panel.animationsEnabled = !testMode
         preferences.onChange = { [weak self] in self?.reload() }
+        preferences.onPhraseAdded = { [weak self] text in
+            guard let self, engine.candidatePreferences.isBlocked(text) else { return }
+            do { try engine.candidatePreferences.allow(text) }
+            catch { preferences.reportLearningError("无法恢复已删除的候选词，请检查数据目录的写入权限。") }
+        }
         preferences.clearLearning = { [weak self] in self?.clearLearning() }
         reload()
         if self.diagnosticsAllowed { configureDiagnostics() }
@@ -148,11 +168,26 @@ import KeyboardPreferences
         engine.resetPersonalContext()
     }
 
+    func deleteCandidate(_ text: String) throws {
+        try engine.deleteCandidate(text, continuationFile: continuationFile)
+        learningRevision &+= 1
+        resetPersonalContext()
+        if diagnosticsAllowed { diagnostics.forget(text) }
+        // Unlike routine learning, finish the confirmed removal before
+        // returning control to the editor, including outstanding writes.
+        flushLearning()
+        if diagnosticsAllowed { diagnostics.flush() }
+        do { try preferences.removePhrases(matching: text) }
+        catch { preferences.reportLearningError("已屏蔽此词，但未能删除同名用户词条。请在用户词库中检查。\n\(error.localizedDescription)") }
+    }
+
     private func clearLearning() {
         learningRevision &+= 1
         panel.dismissPredictions()
         resetPersonalContext()
         learning.clear()
+        do { try engine.candidatePreferences.clearDemotions() }
+        catch { preferences.reportLearningError("无法清除手动降权记录，请检查数据目录的写入权限。") }
         do { try engine.clearAdaptation() }
         catch { preferences.reportLearningError("无法删除本机的跨会话偏好，请检查数据目录的写入权限。") }
         do { try engine.clearPersonalization() }

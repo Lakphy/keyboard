@@ -5,6 +5,7 @@ public struct PreferencesView: View {
     @Bindable private var store: PreferenceStore
     @State private var pane = Pane.input
     @State private var confirmingReset = false
+    @State private var confirmingFeatures = false
 
     public init(store: PreferenceStore) {
         self.store = store
@@ -45,7 +46,16 @@ public struct PreferencesView: View {
 
     private var inputOptions: some View {
         Form {
-            Section("拼音") {
+            if store.canEnableAllLocalFeatures {
+                Section {
+                    HStack {
+                        Text("本机学习、联想与诊断")
+                        Spacer()
+                        Button("全部开启…") { confirmingFeatures = true }
+                    }
+                }
+            }
+            Section {
                 Picker(selection: $store.fixedPageSize) {
                     Text("自动").tag(Optional<Int>.none)
                     ForEach(5...9, id: \.self) { count in
@@ -74,11 +84,20 @@ public struct PreferencesView: View {
                 }
                 Toggle(isOn: $store.localQwenEnabled) {
                     Text("本机千问增强")
-                    Text(store.qwenAvailable
-                         ? "将最近上屏的最多 48 个汉字和候选词交给本机千问进程，优化续词联想。无需联网。"
-                         : "需先安装本机千问组件。未安装时使用内置引擎。")
+                    if !store.showPredictions {
+                        Text("联想已暂停。开启「上屏后显示联想词」后才会使用千问。")
+                    } else if !store.qwenAvailable {
+                        Text("内置千问组件不完整，当前使用基础候选。请重新安装完整的 keyboard。")
+                    } else {
+                        Text("用最近上屏的最多 48 个汉字和候选词，在本机优化同音词、简拼、纠错和联想。")
+                    }
                 }
-                .disabled(!store.localQwenEnabled && (!store.qwenAvailable || !store.showPredictions))
+            } header: {
+                Text("拼音")
+            } footer: {
+                if store.showPredictions, store.localQwenEnabled, store.qwenAvailable, let status = store.qwenStatus {
+                    Text(status)
+                }
             }
 
             Section {
@@ -97,7 +116,7 @@ public struct PreferencesView: View {
                 .buttonStyle(.plain)
                 Toggle(isOn: $store.learningEnabled) {
                     Text("自动学习选词习惯")
-                    Text("在本机记录确认的拼音选词和连续上屏的中文搭配，用于排序和联想。关闭后保留记录，停止学习和使用。")
+                    Text("在本机以明文记录已确认的选词、拼音和中文搭配，用于排序和联想。关闭后暂停全部个人学习，保留已有记录。")
                 }
                 Toggle(isOn: $store.persistTopics) {
                     Text("跨会话记住不同语境的选词偏好")
@@ -123,15 +142,27 @@ public struct PreferencesView: View {
             } header: {
                 Text("个性化")
             } footer: {
-                Text("用户词库和学习记录仅保存在这台 Mac 上。")
+                Text("右键点按中文候选或联想词，可降低优先级或彻底删除该词。用户词库和学习记录仅保存在这台 Mac 上。")
             }
         }
         .formStyle(.grouped)
+        .alert("开启全部本机学习、联想与诊断功能？", isPresented: $confirmingFeatures) {
+            Button("取消", role: .cancel) {}
+            Button("全部开启") { store.enableAllLocalFeatures() }
+        } message: {
+            Text("""
+            自动学习会在这台 Mac 上以明文保存选词、拼音和搭配，同时开启跨会话偏好、增强学习和按应用场景学习。
+
+            诊断统计保留 14 天。非首选的中文短词样例以明文保存，最近 7 天最多 100 对。
+
+            同时开启上屏联想和本机千问增强。内置千问离线运行，后台预热期间可以照常输入。
+            """)
+        }
         .alert("清除学习记录？", isPresented: $confirmingReset) {
             Button("取消", role: .cancel) {}
             Button("清除", role: .destructive) { store.clearLearning?() }
         } message: {
-            Text("将删除本机的拼音选词、联想、跨会话偏好、增强学习和场景记录。此操作无法撤销，用户词库中的词条会保留。")
+            Text("将删除本机的拼音选词、联想、跨会话偏好、增强学习和场景记录，并取消手动降权。此操作无法撤销。用户词库中的词条会保留，已删除的词仍会被屏蔽。")
         }
     }
 }

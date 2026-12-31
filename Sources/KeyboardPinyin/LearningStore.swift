@@ -107,6 +107,29 @@ public final class LearningStore: Sendable {
             return words
         }
 
+        func contains(_ word: String) -> Bool {
+            text == word || alternatives?.contains { $0.text == word } == true
+        }
+
+        init?(removing word: String, from old: Entry) {
+            var rest = (old.alternatives ?? []).filter { $0.text != word }
+            if old.text == word {
+                guard !rest.isEmpty else { return nil }
+                let next = rest.removeFirst()
+                text = next.text
+                // The on-disk leader must have at least one vote. Rivals
+                // may have decayed below that minimum before promotion.
+                weight = max(1, next.weight)
+            } else {
+                text = old.text
+                weight = old.weight
+            }
+            order = old.order
+            alternatives = rest.isEmpty ? nil : rest
+            lastAlternative = nil
+            transition = nil
+        }
+
         init(confirming word: String, at now: UInt64, previous: Entry?) {
             var strength = 1.0
             var choices = [Choice]()
@@ -226,15 +249,44 @@ public final class LearningStore: Sendable {
         }
     }
 
-    func ranked(for code: String) -> [String] {
+    /// A single confirmation may just be Space on the default spelling.
+    /// Return this evidence from the same lookup as the sorted alternatives.
+    /// Old records with unknown counts and contested choices stay protected.
+    func ranking(for code: String) -> (words: [String], single: Bool)? {
         state.withLock {
-            guard $0.active else { return [] }
+            guard $0.active else { return nil }
             $0.loadIfNeeded(url)
-            return $0.entries[code]?.ranked(at: $0.order) ?? []
+            guard let entry = $0.entries[code] else { return nil }
+            return (entry.ranked(at: $0.order), entry.weight == 1 && entry.alternatives == nil)
         }
     }
 
+    func ranked(for code: String) -> [String] { ranking(for: code)?.words ?? [] }
+
     func preferred(for code: String) -> String? { ranked(for: code).first }
+
+    func forget(_ text: String) {
+        writer.sync {
+            // Serialize an explicit deletion with setActive. While paused,
+            // never attach the disk snapshot to the live input engine.
+            let active = state.withLock { $0.active }
+            let target = active ? self : LearningStore(url: url)
+            let changed = target.state.withLock { state in
+                state.loadIfNeeded(url)
+                state.lastChange = nil
+                var changed = false
+                for (code, entry) in state.entries where entry.contains(text) {
+                    state.set(code, to: Entry(removing: text, from: entry))
+                    changed = true
+                }
+                if changed { state.dirty = true }
+                return changed
+            }
+            guard changed else { return }
+            if active { writer.async { self.saveIfNeeded() } }
+            else { target.flush() }
+        }
+    }
 
     @discardableResult
     func record(input: String, text: String) -> (() -> Void)? {

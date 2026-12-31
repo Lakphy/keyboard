@@ -154,6 +154,7 @@ final class TopicProfiles {
     private var confirmed = [DigestID: [Cluster]]()
     var count: Int { snapshot.count }
     var hasArchive: Bool { !confirmed.isEmpty }
+    private(set) var deletionRevision: UInt64 = 0
 
     private func index(_ id: String, groups: [Cluster]?) {
         guard file != nil else { return }
@@ -205,7 +206,17 @@ final class TopicProfiles {
         }
     }
 
+    func forget(_ text: String) {
+        deletionRevision &+= 1
+        let id = key(text)
+        pending.removeAll { $0.key == id }
+        guard snapshot[id] != nil else { return }
+        set(id, groups: nil)
+        file?.stage(snapshot)
+    }
+
     func clear() throws {
+        deletionRevision &+= 1
         snapshot = Snapshot(model: snapshot.model)
         pending.removeAll()
         evictions = MemoryEvictions()
@@ -317,6 +328,7 @@ final class TopicProfiles {
     func learn(text: String, after context: String, features: [Float], evict: Int?) -> (() -> Void)? {
         guard active else { return nil }
         refresh()
+        let revision = deletionRevision
         let id = key(text)
         let old = snapshot[id]
         var groups = old ?? []
@@ -334,7 +346,10 @@ final class TopicProfiles {
             } else {
                 if pending.count == 32 { pending.removeFirst() }
                 pending.append((id, Cluster(day: currentDay, support: 1, features: x)))
-                return { [weak self] in self?.pending = previous }
+                return { [weak self] in
+                    guard let self, self.deletionRevision == revision else { return }
+                    self.pending = previous
+                }
             }
         }
         if let i = groups.indices.max(by: { groups[$0].similarity(x) < groups[$1].similarity(x) }),
@@ -356,7 +371,7 @@ final class TopicProfiles {
         let shouldWrite = groups.contains { $0.support >= 2 } || removed?.contains { $0.support >= 2 } == true
         if shouldWrite { file?.stage(snapshot) }
         return { [weak self] in
-            guard let self else { return }
+            guard let self, self.deletionRevision == revision else { return }
             self.pending = previous
             self.set(id, groups: old)
             if let sessionKey, let prior { self.snapshot[sessionKey] = prior }

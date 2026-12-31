@@ -1,6 +1,6 @@
-# keyboard 词库 · 第三方数据与许可
+# keyboard 第三方数据、模型与软件许可
 
-keyboard 的内置拼音词库、汉字数据及二进制索引由下列开放数据和项目手工补充词表生成。原始数据经过注音规范化、筛选、合并、调整权重与排序。下列许可仅对应各自来源的数据。
+keyboard 的内置拼音词库、汉字数据及二进制索引由下列开放数据和项目手工补充词表生成。原始数据经过注音规范化、筛选、合并、调整权重与排序。下列许可分别适用于所列数据、模型和软件。
 
 - [Rime 袖珍简化字拼音](https://github.com/rime/rime-pinyin-simp/blob/615f87326eb3a03bc529c1e0c63b2f6bd30fa456/pinyin_simp.dict.yaml)，Apache License 2.0。提供单字、常用词、读音与输入法权重，源自 [Android Open Source Project 的 PinyinIME](https://android.googlesource.com/platform/packages/inputmethods/PinyinIME/)。
 - [pinyin-pro-data](https://github.com/chinese-data/pinyin-pro-data/blob/815fe17f80fc7a76aa2b21a842e68229e4b72a4a/data/complete.json)，MIT License。使用其为结巴分词词典添加的读音及随附词频。
@@ -438,9 +438,47 @@ SOFTWARE.
 
 ```
 
+## 内置千问模型与推理库
+
+### Qwen3-0.6B-Base
+
+Copyright 2024 Alibaba Cloud
+
+keyboard 内置 [Qwen3-0.6B-Base](https://huggingface.co/Qwen/Qwen3-0.6B-Base) 的社区量化版本。[mradermacher](https://huggingface.co/mradermacher/Qwen3-0.6B-Base-GGUF/tree/b8b11a6dbbb14c739e25018f3f77abac860c28f4) 将 Qwen 团队的原始模型转换为 GGUF 格式并以 Q4_K_M 量化。原文件 `Qwen3-0.6B-Base.Q4_K_M.gguf` 随包改名为 `model.gguf`，内容未改动。
+
+原始模型及该量化版本均采用 [Apache License 2.0](https://huggingface.co/Qwen/Qwen3-0.6B-Base/blob/da87bfb608c14b7cf20ba1ce41287e8de496c0cd/LICENSE)，许可全文见上文 [Rime pinyin-simp](#rime-pinyin-simp) 一节。
+
+### llama.cpp 与 ggml
+
+本机推理使用 [llama.cpp b7928](https://github.com/ggml-org/llama.cpp/releases/tag/b7928) 发布包 `llama-b7928-bin-macos-arm64.tar.gz` 中的 `libllama`、`libggml` 及相关动态库。随包保留的 `llama-LICENSE` 原文如下。
+
+```text
+MIT License
+
+Copyright (c) 2023-2026 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## keyboard v19 本地模型
 
-`memory.kbm` 与 `mix.kbj` 使用上文列出的 LCCC-base 与中文维基百科训练流，沿用「本机神经排序与上下文模型」中独立模型数据的署名与 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) 许可。融合层还使用下文扩展整词索引的特征及本机 [Qwen3-0.6B-Base](https://huggingface.co/Qwen/Qwen3-0.6B-Base) 生成的候选分数。可选的千问权重和 llama.cpp 运行库单独准备，未随应用分发。
+`memory.kbm` 与 `mix.kbj` 使用上文列出的 LCCC-base 与中文维基百科训练流，沿用「本机神经排序与上下文模型」中独立模型数据的署名与 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) 许可。融合层还使用下文扩展整词索引的特征及本机 [Qwen3-0.6B-Base](https://huggingface.co/Qwen/Qwen3-0.6B-Base) 生成的候选分数。
 
 `expert.kbe` 由 [chinese-ime-lm](https://github.com/metasequoiaime/chinese-ime-lm) 的 25M 按键重排模型离线投影、蒸馏和量化得到。keyboard 使用前述 LCCC-base、Common Voice 中文文本 `cn.txt` 和项目拼音词表选取上下文、训练长前文投影，并修改了表示方式和推理实现。上游的 Apache License 2.0 全文见本文件，原始 NOTICE 和 model.json 亦随源码保留在 Tools/Language/Expert 中。
 

@@ -1,6 +1,6 @@
 import Foundation
 
-/// A separate, opt-in local file. Never a member of UsageReport.
+/// A separate local file with its own switch. Never a member of UsageReport.
 public struct ChoiceSample: Codable, Sendable {
     public let first: String
     public let chosen: String
@@ -44,6 +44,10 @@ struct ChoiceFile: Codable, Sendable {
     var schema = 1
     var pairs: [ChoiceSample] = []
 
+    mutating func forget(_ text: String) {
+        pairs.removeAll { $0.first == text || $0.chosen == text }
+    }
+
     mutating func add(_ sample: ChoiceSample) {
         var latest = sample
         if let index = pairs.firstIndex(where: {
@@ -84,7 +88,8 @@ public struct UsageJournal: Sendable {
         }
     }
 
-    @discardableResult func updateChoices(_ additions: [ChoiceSample] = [], now: Date = Date()) throws -> [ChoiceSample] {
+    @discardableResult func updateChoices(_ additions: [ChoiceSample] = [], forgetting text: String? = nil,
+                                           now: Date = Date()) throws -> [ChoiceSample] {
         try storage.withExclusiveAccess {
             let days = DayWindow(now: now).days.prefix(7)
             var file = ChoiceFile()
@@ -97,6 +102,7 @@ public struct UsageJournal: Sendable {
             let before = file.pairs.count
             file.pairs.removeAll { !days.contains($0.day) }
             for pair in additions.reversed() where days.contains(pair.day) { file.add(pair) }
+            if let text { file.forget(text) }
             if before != file.pairs.count || !additions.isEmpty {
                 if file.pairs.isEmpty { try storage.clearChoices() }
                 else { try storage.writeChoices(JSONEncoder().encode(file)) }

@@ -3,16 +3,31 @@ import Darwin
 import Foundation
 import Synchronization
 
-/// All Process and FileHandle operations are confined to one private serial
-/// queue. Cross-thread flags and replies use Mutex. No actor blocks on I/O.
-final class LocalQwenProcess: @unchecked Sendable {
-    private let directory: URL
-    private let queue = DispatchQueue(label: "org.lakphy.keyboard.LocalQwen", qos: .utility)
-    private let stopped = Mutex(false)
-    private let busy = Mutex(false)
-    private let process = Process()
-    private let input = Pipe()
-    private let output = Pipe()
+/// App builds use only their own signed payload. The flat layout is for
+/// explicit developer tools and fixtures and is never an automatic fallback.
+struct LocalQwenResources: Sendable {
+    let directory: URL
+    let helper: URL
+    let libraries: URL
+    private let manifestHash: String?
+
+    init(bundle: Bundle) {
+        let service = bundle.bundleIdentifier == "org.lakphy.keyboard"
+            ? Bundle(url: bundle.bundleURL.appending(path: "Contents/Helpers/keyboard.app")) : bundle
+        let contents = (service ?? bundle).bundleURL.appending(path: "Contents")
+        directory = contents.appending(path: "Resources/LocalQwen", directoryHint: .isDirectory)
+        helper = contents.appending(path: "Helpers/score")
+        libraries = contents.appending(path: "Frameworks", directoryHint: .isDirectory)
+        manifestHash = service?.object(forInfoDictionaryKey: "KeyboardQwenManifestSHA256") as? String ?? ""
+    }
+
+    init(directory: URL) {
+        self.directory = directory
+        helper = directory.appending(path: "score")
+        libraries = directory
+        manifestHash = nil
+    }
+
     private static let files = [
         "model.gguf": "1c728e4fe4abb28cde33b59cd66396e62b2ef755f53db44cdb54e9655b863782",
         "libggml-base.0.dylib": "b4e9f6a8caa456281a3f1d1b626af55a24bf31279faa7472d743a15690208600",
@@ -24,49 +39,96 @@ final class LocalQwenProcess: @unchecked Sendable {
         "libllama.0.dylib": "151b441f84e57bcd17ff4510c1b692e63576213a5103a7d0ade7085434649f44"
     ]
 
-    init(_ directory: URL) { self.directory = directory }
-
-    private static func owned(_ file: URL, folder: Bool = false) -> Int64? {
+    private func owned(_ file: URL, folder: Bool = false) -> Int64? {
         var info = stat()
         var path = file.path(percentEncoded: false)
         // POSIX resolves a trailing slash through a directory symlink.
-        while path.hasSuffix("/") { path.removeLast() }
-        guard lstat(path, &info) == 0, info.st_uid == getuid(),
+        while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+        guard lstat(path, &info) == 0,
+              info.st_uid == getuid() || (manifestHash != nil && info.st_uid == 0),
               info.st_mode & 0o022 == 0,
               info.st_mode & S_IFMT == (folder ? S_IFDIR : S_IFREG) else { return nil }
         return info.st_size
     }
 
-    static func present(in directory: URL) -> Bool {
-        guard directory.isFileURL, owned(directory, folder: true) != nil,
-              owned(directory.appending(path: "model.gguf")) == 396_704_960,
-              owned(directory.appending(path: "score.sha256")) == 65,
-              owned(directory.appending(path: "score")) != nil else { return false }
-        return files.keys.allSatisfy { owned(directory.appending(path: $0)) != nil }
+    private func resource(_ name: String) -> URL {
+        switch name {
+        case "score": return helper
+        case "model.gguf": return directory.appending(path: name)
+        default: return libraries.appending(path: name)
+        }
     }
+
+    var isAvailable: Bool {
+        guard directory.isFileURL, owned(directory, folder: true) != nil,
+              owned(resource("model.gguf")) == 396_704_960, owned(helper) != nil,
+              FileManager.default.isExecutableFile(atPath: helper.path) else { return false }
+        if let manifestHash {
+            guard manifestHash.utf8.count == 64, owned(libraries, folder: true) != nil,
+                  owned(helper.deletingLastPathComponent(), folder: true) != nil,
+                  let size = owned(directory.appending(path: "manifest.json")), (1...4096).contains(size)
+            else { return false }
+        } else if owned(directory.appending(path: "score.sha256")) != 65 { return false }
+        return Self.files.keys.allSatisfy { owned(resource($0)) != nil }
+    }
+
+    // Re-signing Mach-O files changes their hashes. The installer verifies
+    // the signed app, whose Info.plist binds this exact post-signing list.
+    func verify(cancelled: () -> Bool) throws -> Bool {
+        guard isAvailable else { return false }
+        var checks = Self.files
+        if let manifestHash {
+            let data = try Data(contentsOf: directory.appending(path: "manifest.json"))
+            guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == manifestHash else { return false }
+            let signed = try JSONDecoder().decode([String: String].self, from: data)
+            let names = Set(Self.files.keys).subtracting(["model.gguf"]).union(["score"])
+            guard Set(signed.keys) == names else { return false }
+            checks.merge(signed) { _, hash in hash }
+        } else {
+            let digest = try String(contentsOf: directory.appending(path: "score.sha256"), encoding: .utf8)
+            checks["score"] = digest.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        // Check binaries before reading the large, independently pinned GGUF.
+        for name in checks.keys.sorted() where name != "model.gguf" {
+            guard try matches(resource(name), hash: checks[name], cancelled: cancelled) else { return false }
+        }
+        return try matches(resource("model.gguf"), hash: checks["model.gguf"], cancelled: cancelled)
+    }
+
+    private func matches(_ url: URL, hash: String?, cancelled: () -> Bool) throws -> Bool {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var sha = SHA256()
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            if cancelled() { return false }
+            sha.update(data: chunk)
+        }
+        return sha.finalize().map({ String(format: "%02x", $0) }).joined() == hash
+    }
+}
+
+/// All Process and FileHandle operations are confined to one private serial
+/// queue. Cross-thread flags and replies use Mutex. No actor blocks on I/O.
+final class LocalQwenProcess: @unchecked Sendable {
+    private let resources: LocalQwenResources
+    private let queue = DispatchQueue(label: "org.lakphy.keyboard.LocalQwen", qos: .utility)
+    private let stopped = Mutex(false)
+    private let busy = Mutex(false)
+    private let process = Process()
+    private let input = Pipe()
+    private let output = Pipe()
+
+    init(_ resources: LocalQwenResources) { self.resources = resources }
+    convenience init(_ directory: URL) { self.init(LocalQwenResources(directory: directory)) }
 
     private var cancelled: Bool { stopped.withLock { $0 } }
 
     private func verify() throws -> Bool {
-        guard Self.present(in: directory) else { return false }
-        let digest = try String(contentsOf: directory.appending(path: "score.sha256"), encoding: .utf8)
-        var checks = Self.files
-        checks["score"] = digest.trimmingCharacters(in: .whitespacesAndNewlines)
-        for (name, hash) in checks {
-            let resource = directory.appending(path: name)
-            let handle = try FileHandle(forReadingFrom: resource)
-            defer { try? handle.close() }
-            var sha = SHA256()
-            while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
-                if cancelled { return false }
-                sha.update(data: chunk)
-            }
-            if sha.finalize().map({ String(format: "%02x", $0) }).joined() != hash { return false }
-        }
+        guard try resources.verify(cancelled: { cancelled }), !cancelled else { return false }
         let verifier = Process()
         verifier.executableURL = URL(filePath: "/usr/bin/codesign")
         verifier.arguments = ["--verify", "--strict", "-R=identifier \"org.lakphy.keyboard.LocalQwen\"",
-                              directory.appending(path: "score").path]
+                              resources.helper.path]
         verifier.standardInput = FileHandle.nullDevice
         verifier.standardOutput = FileHandle.nullDevice
         verifier.standardError = FileHandle.nullDevice
@@ -116,8 +178,10 @@ final class LocalQwenProcess: @unchecked Sendable {
                         ready.resume(returning: false)
                         return
                     }
-                    process.executableURL = directory.appending(path: "score")
-                    process.currentDirectoryURL = directory
+                    process.executableURL = resources.helper
+                    // Give foreground editing priority over model setup and scoring.
+                    process.qualityOfService = .utility
+                    process.currentDirectoryURL = resources.directory
                     process.arguments = ["--live", "model.gguf"]
                     process.standardInput = input
                     process.standardOutput = output

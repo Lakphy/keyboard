@@ -109,6 +109,15 @@ import OSLog
         }
     }
 
+    /// Invalidate in-flight sample reads, then remove the word from both
+    /// the current batch and any earlier batches already on the writer FIFO.
+    public func forget(_ text: String) {
+        guard ChoiceSample.shortWord(text) else { return }
+        generation &+= 1
+        pending.forget(text)
+        enqueue { try $0.updateChoices(forgetting: text) }
+    }
+
     private func enqueue(_ work: @escaping @Sendable (UsageJournal) throws -> Void) {
         let epoch = generation
         queue.async { [journal, weak self] in
@@ -137,7 +146,10 @@ import OSLog
         let snapshot = batch
         let pairs = pending.pairs
         discard()
-        enqueue { try $0.update(snapshot) }
+        let totals = snapshot.totals
+        if !totals.events.isEmpty || !totals.ranks.isEmpty || !totals.microseconds.isEmpty {
+            enqueue { try $0.update(snapshot) }
+        }
         if !pairs.isEmpty { enqueue { try $0.updateChoices(pairs) } }
     }
 

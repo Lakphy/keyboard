@@ -5,10 +5,24 @@ public struct Candidate: Equatable, Sendable {
     public let consumed: Int
     /// Supplied by a second dictionary, never learned as a phonetic choice.
     public let isSupplementary: Bool
-    public init(_ text: String, consumed: Int, isSupplementary: Bool = false) {
+    /// Positive evidence only. A composed sentence, dictionary stem or other
+    /// engine's candidate need not have a single verified reading.
+    public enum Reading: Sendable { case unspecified, exact, abbreviated, correction }
+    public let reading: Reading
+    public var isCorrection: Bool { reading == .correction }
+    public var isExactReading: Bool { reading == .exact }
+
+    public init(_ text: String, consumed: Int, isSupplementary: Bool = false, reading: Reading = .unspecified) {
         self.text = text
         self.consumed = consumed
         self.isSupplementary = isSupplementary
+        self.reading = reading
+    }
+
+    // Provenance is a ranking hint. The same selectable item may be reached
+    // both through an exact spelling and through the spelling graph.
+    public static func == (lhs: Candidate, rhs: Candidate) -> Bool {
+        lhs.consumed == rhs.consumed && lhs.isSupplementary == rhs.isSupplementary && lhs.text == rhs.text
     }
 }
 
@@ -18,12 +32,17 @@ public struct Conversion: Sendable {
         case preferred, full, abbreviated, partial, fallback, literalPrefix, stroke
     }
     public let match: Match
+    /// The decoder has already applied an explicit or learned preference.
+    /// Editing and non-phonetic modes also keep their original order.
+    public let protectsFirst: Bool
     public let markedText: String
     public let candidates: [Candidate]
-    public init(markedText: String, candidates: [Candidate], match: Match = .fallback) {
+    public init(markedText: String, candidates: [Candidate], match: Match = .fallback,
+                protectsFirst: Bool? = nil) {
         self.match = match
         self.markedText = markedText
         self.candidates = candidates
+        self.protectsFirst = match == .stroke || match == .literalPrefix || (protectsFirst ?? (match == .preferred))
     }
 }
 

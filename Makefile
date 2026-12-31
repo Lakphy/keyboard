@@ -1,11 +1,15 @@
 SHELL := /bin/sh
 BUILD := build
-APP := $(BUILD)/keyboard.app
+SETUP := $(BUILD)/keyboard.app
+APP := $(SETUP)/Contents/Helpers/keyboard.app
 RES := $(APP)/Contents/Resources
 BIN := .build/release
 
-.PHONY: all app compile test check check-mixed verify package release preview install bench
+.PHONY: all app compile test check check-mixed verify package release preview install bench qwen-assets
 all: app
+
+qwen-assets:
+	Tools/Language/LocalQwen/prepare.sh --fetch --assets-only
 
 compile:
 	swift build $(KEYBOARD_SWIFT_FLAGS) --configuration release
@@ -19,6 +23,7 @@ $(BUILD)/KeyboardMenu.tiff: Tools/Icons.swift | $(BUILD)
 app: compile $(BUILD)/KeyboardMenu.tiff | $(BUILD)
 	cat Data/pinyin.tsv Data/Language/conversation.tsv Data/Language/spoken.tsv > "$(BUILD)/dictionary.tsv"
 	$(BIN)/keyboard-tool build "$(BUILD)/dictionary.tsv" "$(BUILD)/pinyin.kbd"
+	rm -rf "$(SETUP)"
 	mkdir -p "$(RES)" "$(APP)/Contents/MacOS"
 	cp "$(BIN)/keyboard" "$(APP)/Contents/MacOS/"
 	cp Packaging/Info.plist "$(APP)/Contents/"
@@ -33,9 +38,15 @@ app: compile $(BUILD)/KeyboardMenu.tiff | $(BUILD)
 	rm -rf "$(BUILD)/Context.mlmodelc" "$(RES)/Context.mlmodelc"
 	xcrun coremlcompiler compile Data/Language/Context.mlmodel "$(BUILD)"
 	cp -R "$(BUILD)/Context.mlmodelc" "$(RES)/"
+	Tools/Language/LocalQwen/prepare.sh --bundle "$(APP)"
 	plutil -lint "$(APP)/Contents/Info.plist"
 	codesign --force --sign - "$(APP)"
-	codesign --verify --strict --verbose=2 "$(APP)"
+	mkdir -p "$(SETUP)/Contents/MacOS" "$(SETUP)/Contents/Resources"
+	cp "$(BIN)/keyboard" "$(SETUP)/Contents/MacOS/"
+	cp "$(RES)/Assets.car" "$(RES)/keyboard.icns" "$(RES)/emoji.kbi" "$(SETUP)/Contents/Resources/"
+	python3 -B Scripts/setup_info.py "$(SETUP)/Contents/Info.plist"
+	codesign --force --sign - "$(SETUP)"
+	codesign --verify --deep --strict --verbose=2 "$(SETUP)"
 
 test:
 	python3 -B Tools/Emoji/train.py --check
@@ -63,7 +74,7 @@ release: verify
 	./Scripts/release.sh --skip-build
 
 preview: app
-	open -n "$(APP)" --args --preview
+	open -n "$(SETUP)" --args --preview
 
 install: app
 	./Scripts/install.sh

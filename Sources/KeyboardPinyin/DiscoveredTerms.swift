@@ -44,7 +44,7 @@ final class DiscoveredTerms {
     private var entries = [Key: Entry]()
     private var index = [String: Set<Key>]()
     // Single observations are short-lived, process-random fingerprints.
-    private var pending = [Int: UInt64]()
+    private var pending = [Int: (word: Int, stamp: UInt64)]()
     private var previous: (part: Part, context: Int)?
     private var serial: UInt64 = 0
     private(set) var revision: UInt64 = 0
@@ -131,8 +131,19 @@ final class DiscoveredTerms {
         previous = nil
     }
 
+    func forget(_ text: String) {
+        reset()
+        let word = text.hashValue
+        pending = pending.filter { $0.value.word != word }
+        for entry in entries.values where entry.record.text == text {
+            remove(entry)
+            revision &+= 1
+        }
+    }
+
     @discardableResult
-    func learn(input: String?, text: String, context: String) -> (() -> Void)? {
+    func learn(input: String?, text: String, context: String,
+               isBlocked: (String) -> Bool = { _ in false }) -> (() -> Void)? {
         let prior = previous
         reset()
         let stamp = serial
@@ -170,13 +181,14 @@ final class DiscoveredTerms {
         }
 
         let key = Key(text: a.text + b.text, code: a.code + b.code)
+        guard !isBlocked(key.text) else { return nil }
         let fingerprint = key.hashValue
         let old = entries[key]
         let first = pending[fingerprint]
-        if old == nil && (first == nil || stamp &- (first ?? 0) > 2_048) {
-            let victim = first == nil && pending.count >= 512 ? pending.min { $0.value < $1.value } : nil
+        if old == nil && (first == nil || stamp &- (first?.stamp ?? 0) > 2_048) {
+            let victim = first == nil && pending.count >= 512 ? pending.min { $0.value.stamp < $1.value.stamp } : nil
             if let victim { pending[victim.key] = nil }
-            pending[fingerprint] = stamp
+            pending[fingerprint] = (key.text.hashValue, stamp)
             return { [weak self] in
                 guard let self, self.serial == stamp else { return }
                 self.reset()

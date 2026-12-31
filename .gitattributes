@@ -1,5 +1,7 @@
 * text=auto eol=lf
 *.png binary
+*.tiff binary
+Packaging/DMG/FinderLayout binary
 *.kbl binary
 *.kbw binary
 *.kbt binary

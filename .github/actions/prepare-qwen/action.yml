@@ -1,0 +1,17 @@
+name: Prepare bundled Qwen
+description: Cache the pinned public inputs and verify them before building the app.
+runs:
+  using: composite
+  steps:
+    - name: Cache model, library archive and headers
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: qwen-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Tools/Language/LocalQwen/prepare.sh') }}
+        path: |
+          build/v19/qwen/model.gguf
+          build/v19/qwen/library.tar.gz
+          build/v19/qwen/include/*.h
+    # A cache hit is not an integrity check. Never reuse a compiled scorer.
+    - name: Verify SHA-256 and fetch any missing inputs
+      shell: bash
+      run: make qwen-assets

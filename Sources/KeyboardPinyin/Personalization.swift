@@ -37,6 +37,16 @@ final class Personalization {
         }
     }
 
+    func forget(_ text: String) {
+        if let model {
+            model.forget(text)
+        } else if let directory {
+            let paused = PersonalModel(directory: directory, lexicon: lexicon, scenarios: true)
+            paused.forget(text)
+            paused.flush()
+        }
+    }
+
     func clear(learning: Bool) throws {
         guard let directory else { return }
         model?.flush()

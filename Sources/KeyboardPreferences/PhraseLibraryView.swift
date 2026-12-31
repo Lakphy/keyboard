@@ -18,6 +18,11 @@ private struct PhraseDocument: FileDocument {
 }
 
 struct PhraseLibraryView: View {
+    private struct Search: Equatable {
+        let query: String
+        let count: Int
+    }
+
     let store: PreferenceStore
     @State private var query = ""
     @State private var matches: [UserPhrase] = []
@@ -123,7 +128,11 @@ struct PhraseLibraryView: View {
         .padding(.horizontal, 10)
         .frame(height: 32)
         .background(.quaternary, in: Capsule())
-        .task(id: query) {
+        // The candidate menu can delete entries while this search is open.
+        .onChange(of: store.phrases.count) { old, new in
+            if new < old { selection.removeAll() }
+        }
+        .task(id: Search(query: query, count: store.phrases.count)) {
             guard !query.isEmpty else { matches = []; return }
             // Wait for a pause in typing before scanning a large personal dictionary.
             try? await Task.sleep(for: .milliseconds(90))

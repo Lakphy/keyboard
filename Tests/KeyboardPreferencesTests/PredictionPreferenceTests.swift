@@ -30,7 +30,9 @@ import KeyboardPreferences
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = PreferenceStore(directory: directory)
-        #expect(!store.localQwenEnabled)
+        #expect(store.localQwenEnabled && !store.qwenAvailable)
+        store.learningEnabled = false
+        store.localQwenEnabled = false
         store.qwenAvailable = true
         #expect(!store.localQwenEnabled)
         store.localQwenEnabled = true
@@ -44,8 +46,7 @@ import KeyboardPreferences
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = PreferenceStore(directory: directory)
-        store.localQwenEnabled = true
-        try FileManager.default.removeItem(at: directory)
+        #expect(store.localQwenEnabled)
         try Data().write(to: directory)
         var changes = 0
         store.onChange = { changes += 1 }
@@ -59,10 +60,12 @@ import KeyboardPreferences
         #expect(!store.localQwenEnabled && changes == 2)
     }
 
-    @Test func topicPersistenceNeedsSeparateConsentAndCanBeRemovedWhilePaused() {
+    @Test func topicPersistenceCanBeRemovedButNotEnabledWhilePaused() {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = PreferenceStore(directory: directory)
+        store.persistTopics = false
+        store.learningEnabled = false
         store.persistTopics = true
         #expect(!store.persistTopics)
         store.learningEnabled = true
@@ -76,10 +79,13 @@ import KeyboardPreferences
         #expect(!PreferenceStore(directory: directory).persistTopics)
     }
 
-    @Test func enhancedLearningAndScenariosRequireIndependentConsent() {
+    @Test func turningOffEnhancedLearningRequiresReenablingScenariosSeparately() {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = PreferenceStore(directory: directory)
+        store.enhancedLearning = false
+        store.persistTopics = false
+        store.learningEnabled = false
         store.enhancedLearning = true
         store.separateScenarios = true
         #expect(!store.enhancedLearning && !store.separateScenarios)
@@ -108,10 +114,7 @@ import KeyboardPreferences
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = PreferenceStore(directory: directory)
-        store.learningEnabled = true
-        store.enhancedLearning = true
-        store.separateScenarios = true
-        try FileManager.default.removeItem(at: directory)
+        #expect(store.learningEnabled && store.enhancedLearning && store.separateScenarios)
         try Data().write(to: directory)
         var changes = 0
         store.onChange = { changes += 1 }

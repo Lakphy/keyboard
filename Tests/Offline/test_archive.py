@@ -114,6 +114,30 @@ class ArchiveTest(unittest.TestCase):
         manifest.write_bytes(original)
         self.command("verify")
 
+    def test_qwen_build_inputs_only(self):
+        self.command("stage", "--group", "qwen", error=True)
+        qwen = self.root / "build/v19/qwen"
+        inputs = {"model.gguf", "library.tar.gz", "include/llama.h", "include/gguf.h",
+                  "include/ggml.h", "include/ggml-alloc.h", "include/ggml-backend.h",
+                  "include/ggml-cpu.h", "include/ggml-opt.h"}
+        for name in inputs | {"runtime/score", "runtime/model.gguf", "teacher-scores.tsv"}:
+            (qwen / name).parent.mkdir(parents=True, exist_ok=True)
+            (qwen / name).write_text(name)
+        (self.root / "Tools/Offline/language.txt").write_text("build/v19/qwen\n")
+        self.command("capture")
+        shutil.rmtree(self.root / "build")
+        shutil.rmtree(self.root / "OfflineData/files")
+        self.command("stage", "--group", "qwen")
+        for base in (self.root, self.root / "OfflineData/files"):
+            files = {p.relative_to(base).as_posix() for p in (base / "build").rglob("*") if p.is_file()}
+            self.assertEqual(files, {"build/v19/qwen/" + name for name in inputs})
+        self.command("verify", "--group", "qwen")
+        (qwen / "model.gguf").write_text("edited")
+        self.command("stage", "--group", "qwen", error=True)
+        self.assertEqual((qwen / "model.gguf").read_text(), "edited")
+        result = self.command("export", "--group", "qwen", "--output", str(self.base / "q.bundle"), error=True)
+        self.assertIn("always includes the entire snapshot", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

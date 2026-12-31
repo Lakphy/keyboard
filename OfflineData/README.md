@@ -1,8 +1,15 @@
 # keyboard 离线归档
 
-日常构建运行 `make app`。若要禁止对外 IP 连接，使用 `make offline-verify` 构建并测试，或在干净工作目录中运行 `Tools/Offline/run.sh make package` 生成临时签名的 ZIP。以上操作直接读取源码中的部署模型，不下载语料，也不使用个人输入记录。
+从 0.16.0 起，源码构建需要千问组件。已导入私有快照时，可在禁止对外 IP 连接的环境里只恢复构建所需的 9 个文件，随后构建并测试。
 
-**换机或重装前请先导出私有包。** 默认克隆 GitHub 只会得到源码、模型成品、工具和校验清单。原始语料、教师模型和评测分片在本地 Git 引用里，不会随普通的 main 分支推送或克隆。删除整个本地仓库前，务必在另一存储设备保留经过校验的导出包。
+```sh
+Tools/Offline/run.sh python3 -B Tools/Offline/archive.py stage --group qwen
+make offline-verify
+```
+
+`qwen` 从已有的 `language` 分组中选取模型、库归档和头文件，合计 426,980,029 字节。工作副本位于 `build/v19/qwen/`。构建会重新编译评分程序，不使用归档里的历史程序、训练语料或个人输入记录。准备好组件后，用 `Tools/Offline/run.sh make package` 生成临时签名的 ZIP。若只有公开源码，可在断网前运行一次 [`make qwen-assets`](../Docs/Development.md#构建与预览) 获得相同组件。
+
+**换机或重装前请先导出私有包。** 默认克隆 GitHub 只会得到源码、基础模型成品、工具和校验清单。千问权重、原始语料和评测分片在本地 Git 引用里，不会随普通的 main 分支推送或克隆。删除整个本地仓库前，务必在另一存储设备保留经过校验的导出包。
 
 ## 存放位置
 
@@ -59,6 +66,7 @@ git fetch --tags "$bundle" HEAD:refs/remotes/bundle/source \
   'refs/keyboard/offline/*:refs/keyboard/offline/*'
 git checkout -b restored refs/remotes/bundle/source
 make offline-check
+Tools/Offline/run.sh python3 -B Tools/Offline/archive.py stage --group qwen
 make offline-verify
 ```
 

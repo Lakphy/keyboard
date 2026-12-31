@@ -418,6 +418,8 @@ private struct CandidateStrip: View {
     private weak var owner: AnyObject?
     private var scrolled: CGFloat = 0
     private var scrollRevision: UInt64?
+    private var menuReadyAt: CFTimeInterval = 0
+    private var inactiveMenuMonitor: Any?
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
@@ -434,9 +436,47 @@ private struct CandidateStrip: View {
         animationBehavior = .none
         host.sizingOptions = []
         contentView = host
+        // AppKit can send an inactive app a right-click with window number
+        // zero, bypassing NSWindow.sendEvent. Handle only our own topmost
+        // panel. No events from other applications are monitored.
+        inactiveMenuMonitor = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDown) { [weak self] event in
+            guard event.windowNumber == 0, let self, self.isVisible, !self.ignoresMouseEvents else { return event }
+            let screenPoint = event.locationInWindow
+            guard self.frame.contains(screenPoint),
+                  NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0) == self.windowNumber,
+                  let menu = self.candidateMenu(at: self.convertPoint(fromScreen: screenPoint)) else { return event }
+            menu.popUp(positioning: nil, at: screenPoint, in: nil)
+            return nil
+        }
+    }
+
+    isolated deinit {
+        if let inactiveMenuMonitor { NSEvent.removeMonitor(inactiveMenuMonitor) }
+    }
+
+    // A context menu can outlive the row while AppKit tracks it. Validate
+    // the owner and visible viewport again after IMK calls and on selection.
+    func candidateMenu(at locationInWindow: CGPoint) -> NSMenu? {
+        guard let source = owner as? any CandidateMenuSource, let last, last.revision == revision else { return nil }
+        let current = { [weak self, weak source, revision, first = last.first] in
+            guard let self, let source else { return false }
+            return self.owner === source && self.revision == revision && self.last?.first == first
+                && self.isVisible && self.pending == nil && !self.isResizing && CACurrentMediaTime() >= self.menuReadyAt
+        }
+        let point = CGPoint(x: locationInWindow.x, y: frame.height - locationInWindow.y)
+        guard current(), let cell = last.layout.menuCell(at: point, first: last.first),
+              let actions = source.candidateMenu(at: cell.id, text: cell.text), current() else { return nil }
+        return actions.menu(for: cell.text, whileCurrent: current)
     }
 
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
+            if let menu = candidateMenu(at: event.locationInWindow) {
+                NSMenu.popUpContextMenu(menu, with: event, for: host)
+            }
+            // A Control-click must never fall through to the button's commit.
+            return
+        }
         guard event.type == .scrollWheel else { super.sendEvent(event); return }
         guard owner != nil, let last, revision == last.revision, !last.layout.isPrediction else { return }
         // Inertia is useful in the long browser, but a flick must never
@@ -696,6 +736,15 @@ private struct CandidateStrip: View {
 
     private func render(_ update: Presentation, animating: Bool) {
         let layout = update.layout
+        // GridMotion translates the visible cells independently of the
+        // window resize. Do not use their destination coordinates in flight.
+        if let last, layout.expanded, update.change == .interaction {
+            if (last.first != update.first || last.layout.category != layout.category) && allowsMotion {
+                menuReadyAt = CACurrentMediaTime() + 0.14
+            }
+        } else {
+            menuReadyAt = 0
+        }
         let glide = update.change == .interaction && (last.map {
             $0.layout.category == layout.category && $0.layout.expanded == layout.expanded
                 && abs($0.row - update.row) <= 1 && abs($0.first - update.first) <= 1

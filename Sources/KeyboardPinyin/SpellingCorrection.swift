@@ -51,7 +51,7 @@ extension Lexicon {
         return adjacent
     }()
 
-    private static func adjacent(_ a: UInt8, _ b: UInt8) -> Bool {
+    static func adjacent(_ a: UInt8, _ b: UInt8) -> Bool {
         guard (97...122).contains(a), (97...122).contains(b) else { return false }
         return neighbors[Int(a) - 97] & (1 << (b - 97)) != 0
     }

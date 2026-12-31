@@ -8,7 +8,7 @@ case "$action" in
     *) echo "用法：Scripts/install.sh [--enable|--register]" >&2; exit 2 ;;
 esac
 
-source_app="$PWD/build/keyboard.app"
+source_app="$PWD/build/keyboard.app/Contents/Helpers/keyboard.app"
 directory="$HOME/Library/Input Methods"
 destination="$directory/keyboard.app"
 bundle_id=org.lakphy.inputmethod.keyboard
@@ -57,6 +57,6 @@ fi
 echo "已安装到 $destination"
 /usr/bin/xcrun swift Tools/Register.swift "$action"
 if [ "$action" = --register ]; then
-    echo "请在「系统设置 → 键盘 → 文本输入 → 编辑 → ＋ → 简体中文」中添加「keyboard」。"
+    echo "请在「系统设置 → 键盘 → 文字输入 → 编辑 → ＋ → 简体中文」中添加「keyboard」。"
 fi
 echo "若旧版本仍在运行或列表未刷新，请注销并重新登录。"

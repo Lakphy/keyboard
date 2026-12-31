@@ -24,6 +24,11 @@ final class OnlineAdaptation {
 
     func flush() { topics.flush() }
 
+    func forget(_ text: String) {
+        profiles[text.hashValue] = nil
+        topics.forget(text)
+    }
+
     func clear() throws {
         clock += 1
         profiles.removeAll()
@@ -76,6 +81,7 @@ final class OnlineAdaptation {
         let old = profiles[key]
         clock += 1
         let stamp = clock
+        let revision = topics.deletionRevision
         var p = old ?? Profile(last: stamp)
         let decay = exp2f(Float(p.last - stamp) / 192)
         let delta = 2.0 / (1 + expf(p.score(x, at: stamp)))
@@ -87,7 +93,8 @@ final class OnlineAdaptation {
         profiles[key] = p
         let reverse = topics.learn(text: text, after: context, features: x, evict: removed?.key)
         return { [weak self] in
-            guard let self, self.clock == stamp, self.profiles[key]?.last == stamp else { return }
+            guard let self, self.clock == stamp, self.profiles[key]?.last == stamp,
+                  self.topics.deletionRevision == revision else { return }
             reverse?()
             self.profiles[key] = old
             if let removed { self.profiles[removed.key] = removed.value }

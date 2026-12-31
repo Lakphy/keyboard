@@ -192,6 +192,65 @@ struct UsageReportTests {
         #expect(try journal.storage.readChoices() == nil)
     }
 
+    @MainActor @Test func forgetRemovesEitherSideOfSavedAndPendingChoicesButKeepsCounts() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let recorder = UsageRecorder(directory: root)
+        recorder.configure(enabled: true, captureChoices: true)
+        func sample(_ first: String, _ chosen: String) {
+            recorder.sample(first: first, chosen: chosen, rank: 2, kind: .full, context: false)
+        }
+        recorder.record(.selection)
+        sample("北京", "背景")
+        sample("北景", "北京")
+        sample("北京人", "背景人")
+        recorder.flush()
+        recorder.record(.expanded)
+        sample("北京", "北境")
+        sample("倍镜", "北京")
+        sample("北京人", "背景人")
+        sample("首选", "次选")
+        recorder.forget("北京")
+        recorder.flush()
+        let saved = try journal.updateChoices()
+        #expect(saved.map(\.first) == ["首选", "北京人"])
+        #expect(saved.map(\.chosen) == ["次选", "背景人"])
+        #expect(saved.map(\.occurrences) == [1, 2])
+        let report = try journal.report()
+        #expect(report.count(.selection) == 1)
+        #expect(report.count(.expanded) == 1)
+        recorder.forget("次选")
+        recorder.forget("北京人")
+        recorder.flush()
+        #expect(try journal.storage.readChoices() == nil)
+        sample("北京", "背景")
+        #expect(try await recorder.choices().map(\.first) == ["北京"])
+    }
+
+    @MainActor @Test func forgetNeverEnablesCaptureOrWritesAnEmptyBatch() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let recorder = UsageRecorder(directory: root)
+        try journal.updateChoices([sample(day: DayWindow(now: Date()).today)])
+        recorder.forget("测试")
+        recorder.flush()
+        #expect(!recorder.enabled)
+        #expect(!recorder.captureChoices)
+        #expect(try journal.storage.readChoices() == nil)
+        recorder.configure(enabled: true, captureChoices: true)
+        recorder.sample(first: "首选", chosen: "次选", rank: 2, kind: .full, context: false)
+        recorder.forget("首选")
+        recorder.flush()
+        #expect(try journal.storage.readChoices() == nil)
+        #expect(try journal.storage.read() == nil)
+    }
+
+    @Test func forgetDoesNotOverwriteDamagedChoices() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let broken = Data("{".utf8)
+        try journal.storage.withExclusiveAccess { try journal.storage.writeChoices(broken) }
+        #expect(throws: DiagnosticsError.self) { try journal.updateChoices(forgetting: "测试") }
+        #expect(try journal.storage.readChoices() == broken)
+    }
+
     @MainActor @Test func clearDropsPreviouslySavedAndPendingDataButAcceptsNewEvents() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let recorder = UsageRecorder(directory: root)

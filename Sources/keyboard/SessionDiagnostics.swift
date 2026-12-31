@@ -40,9 +40,9 @@ import KeyboardDiagnostics
         resetContext()
     }
 
-    func shown(_ cells: [CandidateLayout.Cell]) {
+    func shown(_ cells: [CandidateLayout.Cell], editing: Bool = false) {
         guard active, !cells.isEmpty else { return }
-        recorder.record(.predictionShown)
+        if !editing { recorder.record(.predictionShown) }
         exposure = cells.prefix(9).map { $0.text.hashValue }
     }
 

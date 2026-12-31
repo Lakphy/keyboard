@@ -1,22 +1,38 @@
-keyboard  ·  macOS 27+  ·  Apple Silicon
+keyboard  ·  离线简体拼音输入法  ·  macOS 27+  ·  Apple Silicon
 
-安装
+开始使用
 
-1. 在访达按 ⇧⌘G，输入 ~/Library/Input Methods/ 并按回车。若该目录不存在，请在 ~/Library/ 中创建 Input Methods 文件夹。
-2. 把 keyboard.app 复制到这个文件夹。更新前切换到其他输入法，保留旧包的备份。
-3. 如果使用的是 DMG，推出磁盘映像。注销当前 macOS 账户并重新登录，让系统加载新版本。
-4. 打开「系统设置 → 键盘 → 文字输入 → 编辑」，点 ＋，在简体中文输入法中添加 keyboard。从菜单栏选中它，输入 nihao 后按空格即可试打。
+1. 打开 DMG，将 keyboard 拖到右侧的「应用程序」。如果下载的是 ZIP，请解压后将 keyboard 拖到「应用程序」。
+2. 从「应用程序」打开 keyboard，点「安装并启用」。助手会把输入法安装到当前账户的 ~/Library/Input Methods/keyboard.app，并向系统注册和启用它。已有输入法会保留。
+3. 点「切换到 keyboard」，或从屏幕右上角的输入法菜单选择 keyboard。输入 nihao，按空格得到「你好」。按 Control + 空格可切回上次使用的输入法。
 
-应用包只应放在输入法目录。直接打开压缩包或磁盘映像中的应用只会进入试打模式。
-请先核对发布页上的签名状态和 SHA256SUMS.txt。临时签名的测试构建没有经过 Apple 公证，macOS 可能阻止运行。
-移除时先切到其他输入法，在系统设置中移除 keyboard，再移走上述应用包。个人词库保存在 ~/Library/Application Support/keyboard/。
+「独立试打」只在试打窗口里生效，不改动系统输入法。安装完成后可退出助手并推出 DMG。
+菜单里找不到 keyboard 时，点「打开键盘设置…」，在「文字输入 → 编辑…」点 ＋，从「简体中文」中添加 keyboard。如果仍未列出，请注销当前账户并重新登录。
 
-Installation
+本机数据
 
-1. In Finder, press ⇧⌘G and go to ~/Library/Input Methods/. Create the Input Methods folder under ~/Library/ if needed.
-2. Copy keyboard.app into that folder. Before upgrading, switch to another input source and back up the old app.
-3. Eject the disk image if applicable. Log out of your macOS account and sign back in to load the new version.
-4. In System Settings → Keyboard → Text Input → Edit, click + and add keyboard under Chinese, Simplified. Select it in the input menu and type nihao followed by Space.
+没有保存过偏好时，学习、诊断和本机千问增强默认开启。安装前可点「调整选项…」。
+选词和拼音会在本机明文保存。诊断数字统计保留 14 天，非首选中文样例以明文保留最近 7 天最多 100 对。数据不会自动上传。内置千问离线运行，切换到 keyboard 后在后台预热，可以直接打字。独立试打不加载千问。
+切换到 keyboard 后，从输入法菜单打开「keyboard 设置…」可调整开关或清除记录。
 
-Opening the app outside an Input Methods folder launches the preview. Check the signing status and SHA256SUMS.txt on the release page. macOS may block ad hoc test builds, which are not notarized.
-To uninstall, switch to another input source, remove keyboard from System Settings, then remove keyboard.app. Personal data stays in ~/Library/Application Support/keyboard/.
+更新和移除
+
+更新前切到其他输入法，用新助手点「更新并启用」。旧服务仍在运行时请注销后重新登录。助手会保留已有设置，并将之前的输入法备份到 ~/Library/Input Methods/.keyboard-previous。
+移除时先切到其他输入法，在键盘设置中移除 keyboard，再将输入法目录里的 keyboard.app 和「应用程序」里的 keyboard 移到废纸篓。隐藏的备份可按需移除。个人词库和记录留在 ~/Library/Application Support/keyboard/。
+请核对发布页的签名状态和 SHA256SUMS.txt。临时签名测试包未经 Apple 公证，macOS 可能阻止运行。
+
+Getting started
+
+1. Open the DMG or extract the ZIP. Drag keyboard into Applications.
+2. Open keyboard from Applications. Click “安装并启用” to install the input method in ~/Library/Input Methods/keyboard.app and enable it for this account. Other input sources are kept.
+3. Click “切换到 keyboard” or select keyboard in the menu bar input menu. Type nihao and press Space for 你好. Control-Space returns to the previous input source.
+
+“独立试打” opens an isolated preview. After installation, you can quit the assistant and eject the DMG.
+If keyboard is missing, open System Settings → Keyboard → Text Input → Edit, click + and add keyboard under Chinese, Simplified. Log out and back in if the list has not refreshed.
+
+Without saved preferences, local learning, diagnostics and local Qwen are on by default. Click “调整选项…” before installation to customize them. The input method stores selected words and Pinyin in plain text on this Mac. It keeps numeric diagnostics for 14 days and up to 100 plain-text pairs of alternative choices for seven days. Nothing is uploaded automatically. Qwen is bundled and works offline. Start typing while it warms up in the background. The isolated preview does not start Qwen.
+Switch to keyboard and choose “keyboard 设置…” from the input menu to change settings or clear records.
+
+Switch away before updating. Run the new assistant and click “更新并启用”. Log out and back in if the previous service is still running. The previous bundle is saved as ~/Library/Input Methods/.keyboard-previous.
+To uninstall, switch away, remove keyboard in Keyboard settings, then move both copies of keyboard.app to the Trash. Remove the hidden backup if desired. Personal data remains in ~/Library/Application Support/keyboard/.
+Check the signing status and SHA256SUMS.txt on the release page. macOS may block ad hoc test builds, which are not notarized.

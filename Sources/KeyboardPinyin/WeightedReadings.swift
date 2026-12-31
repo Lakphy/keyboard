@@ -25,7 +25,7 @@ struct WeightedReadings {
         // The correction search already includes edit distance, keyboard
         // adjacency, frequency and the gain from the confirmed context.
         let cost = 0.56 * (threshold - hit.score) - 0.25
-        add(Candidate(prefix + hit.text + suffix, consumed: count), cost: cost, floor: floor)
+        add(Candidate(prefix + hit.text + suffix, consumed: count, reading: .correction), cost: cost, floor: floor)
     }
 
     mutating func completion(_ hit: Lexicon.Completion, longer: Bool, floor: Int) {

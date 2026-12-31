@@ -10,7 +10,7 @@ struct DiagnosticsPreferenceTests {
     @Test func oldPreferencesEnableCountsButNeverText() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let fresh = PreferenceStore(directory: directory)
-        #expect(fresh.diagnosticsEnabled && !fresh.captureChoices)
+        #expect(fresh.diagnosticsEnabled && fresh.captureChoices)
         #expect(!FileManager.default.fileExists(atPath: file.path))
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let legacy = Data("""
@@ -42,8 +42,10 @@ struct DiagnosticsPreferenceTests {
         store.captureChoices = true
         #expect(!PreferenceStore(directory: directory).captureChoices)
         store.diagnosticsEnabled = true
-        #expect(!store.captureChoices && !store.learningEnabled)
-        #expect(published == [[true, true], [false, false], [true, false]])
+        #expect(!store.captureChoices && store.learningEnabled)
+        store.captureChoices = true
+        #expect(PreferenceStore(directory: directory).captureChoices)
+        #expect(published == [[false, false], [true, false], [true, true]])
     }
 
     @Test func parentSwitchWinsWhenStoredValuesDisagree() throws {
@@ -59,7 +61,7 @@ struct DiagnosticsPreferenceTests {
         #expect(!PreferenceStore(directory: directory).captureChoices)
     }
 
-    @Test func corruptedPreferencesDisableDiagnosticsAndRemainIntact() throws {
+    @Test func corruptedPreferencesDisablePersonalDataUseAndRemainIntact() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let damaged = Data("""
@@ -68,8 +70,13 @@ struct DiagnosticsPreferenceTests {
         try damaged.write(to: file)
         let store = PreferenceStore(directory: directory)
         #expect(store.errorMessage != nil)
+        #expect(!store.localQwenEnabled && !store.learningEnabled)
+        #expect(!store.persistTopics && !store.enhancedLearning && !store.separateScenarios)
+        store.learningEnabled = true
+        store.localQwenEnabled = true
         store.diagnosticsEnabled = true
         store.captureChoices = true
+        #expect(!store.localQwenEnabled && !store.learningEnabled)
         #expect(!store.diagnosticsEnabled && !store.captureChoices)
         #expect(try Data(contentsOf: file) == damaged)
     }
@@ -77,8 +84,7 @@ struct DiagnosticsPreferenceTests {
     @Test func failedWriteCanStopButNeverStartCapture() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = PreferenceStore(directory: directory)
-        store.captureChoices = true
-        try FileManager.default.removeItem(at: directory)
+        #expect(store.captureChoices)
         try Data().write(to: directory)
         var changes = 0
         store.onChange = { changes += 1 }

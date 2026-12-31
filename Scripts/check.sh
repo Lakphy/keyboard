@@ -6,7 +6,13 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d "$PWD/build/check.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 app="$work/keyboard.app"
-/usr/bin/ditto build/keyboard.app "$app"
+setup=build/keyboard.app
+codesign --verify --deep --strict "$setup"
+python3 -B Scripts/setup_info.py "$work/setup.plist"
+cmp "$work/setup.plist" "$setup/Contents/Info.plist"
+"$setup/Contents/MacOS/keyboard" --check
+/usr/bin/ditto "$setup/Contents/Helpers/keyboard.app" "$app"
+python3 -B Scripts/qwen_bundle.py check "$app"
 info="$app/Contents/Info.plist"
 res="$app/Contents/Resources"
 for key in CFBundleIconFile CFBundleIconName; do

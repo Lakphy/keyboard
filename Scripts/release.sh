@@ -24,9 +24,10 @@ if [[ $package == yes ]]; then identity=; profile=; fi
 version=$(python3 Scripts/version.py)
 if [[ $build == yes ]]; then make verify; fi
 
-src=build/keyboard.app
-codesign --verify --strict "$src"
-cmp Packaging/Info.plist "$src/Contents/Info.plist" || fail 'Rebuild after changing Info.plist'
+setup=build/keyboard.app
+src="$setup/Contents/Helpers/keyboard.app"
+codesign --verify --deep --strict "$setup"
+python3 -B Scripts/qwen_bundle.py verify "$src"
 for resource in Data/Language/contexts.kbl Data/Language/next.kbw Data/Language/links.kbt Data/Language/written.kbt Data/Language/topics.kbs Data/Language/initials.kbr Data/Language/neural.kbn Data/Language/fusion.kbf Data/Language/recall.kby Data/Language/domains.kba Data/Language/memory.kbm Data/Language/expanded.kbx Data/Language/expert.kbe Data/Language/mix.kbj Data/Language/context.kbc Data/english.txt Data/characters.tsv Data/strokes.tsv build/pinyin.kbd THIRD_PARTY_NOTICES.md; do
     cmp "$resource" "$src/Contents/Resources/${resource##*/}" || fail 'Stale bundle resources'
 done
@@ -37,7 +38,10 @@ mkdir -p dist
 work=$(mktemp -d "$PWD/dist/.release.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 app="$work/keyboard.app"
-ditto --norsrc "$src" "$app"
+python3 -B Scripts/setup_info.py "$work/setup.plist"
+cmp "$work/setup.plist" "$setup/Contents/Info.plist" || fail 'Stale setup metadata'
+ditto --norsrc "$setup" "$app"
+method="$app/Contents/Helpers/keyboard.app"
 bin="$app/Contents/MacOS/keyboard"
 [[ $(lipo -archs "$bin") == arm64 ]] || fail 'Expected arm64 only'
 minos=$(xcrun vtool -show-build "$bin" | awk '$1=="minos" { print $2 }')
@@ -46,7 +50,8 @@ minos=$(xcrun vtool -show-build "$bin" | awk '$1=="minos" { print $2 }')
 # SwiftPM can leave absolute .o paths in the symbol table. Strip the staged
 # copy before signing, without touching the app used by make preview or install.
 codesign --remove-signature "$app"
-strip -S "$bin"
+codesign --remove-signature "$method"
+strip -S "$bin" "$method/Contents/MacOS/keyboard"
 if [[ -n ${KEYBOARD_SIGNING_KEYCHAIN:-} ]]; then
     set -- --keychain "$KEYBOARD_SIGNING_KEYCHAIN"
 else
@@ -65,11 +70,21 @@ notarize() {
 }
 
 if [[ -z $identity ]]; then
+    codesign --force --sign - "$method"
     codesign --force --sign - "$app"
     details=$(codesign -dv --verbose=2 "$app" 2>&1)
     grep -qx 'Signature=adhoc' <<<"$details" || fail 'Expected an ad hoc signature'
     status='临时签名，未经 Apple 公证，仅用于测试。macOS 可能阻止运行。'
 else
+    # Code signatures change the Mach-O bytes. Finalize the innermost code and
+    # bind its hashes to the service's Info.plist before signing either app.
+    for library in "$method/Contents/Frameworks/"*.dylib; do
+        codesign --force --sign "$identity" --timestamp --options runtime "$@" "$library"
+    done
+    codesign --force --identifier org.lakphy.keyboard.LocalQwen --sign "$identity" \
+        --timestamp --options runtime "$@" "$method/Contents/Helpers/score"
+    python3 -B Scripts/qwen_bundle.py seal "$method"
+    codesign --force --sign "$identity" --timestamp --options runtime "$@" "$method"
     codesign --force --sign "$identity" --timestamp --options runtime "$@" "$app"
     details=$(codesign -dv --verbose=2 "$app" 2>&1)
     grep -q '^Authority=Developer ID Application:' <<<"$details" || fail 'Expected a Developer ID Application certificate'
@@ -77,6 +92,7 @@ else
     status='Developer ID 签名，未经 Apple 公证。'
 fi
 codesign --verify --deep --strict "$app"
+python3 -B Scripts/qwen_bundle.py check "$method"
 
 if [[ $package == yes ]]; then
     Scripts/archive.sh zip "$app" "$PWD/dist/keyboard-macos-arm64.zip"
@@ -109,8 +125,8 @@ cat >>"$work/$notes" <<EOF
 ### 下载与安装
 
 - macOS 27 或更新版本，Apple Silicon（arm64）。$status
-- DMG 和 ZIP 包含相同的输入法，任选一个下载。核对同版本的 \`SHA256SUMS.txt\` 后，将 \`keyboard.app\` 复制到 \`~/Library/Input Methods/\`。
-- 注销后重新登录，在「系统设置 → 键盘 → 文字输入 → 编辑」中添加 keyboard。详细步骤见包内的 \`Install.txt\`。
+- 核对同版本的 \`SHA256SUMS.txt\` 后，打开 DMG 或解压 ZIP。把 keyboard 拖到「应用程序」，打开后点「安装并启用」。
+- 点「切换到 keyboard」，或从菜单栏输入法菜单选择 keyboard。输入 \`nihao\`，按空格得到「你好」。若列表未刷新，可按助手提示手动添加或注销后重新登录。
 EOF
 (
     cd "$work"

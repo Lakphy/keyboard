@@ -126,6 +126,23 @@ struct CandidateLayout {
     var rowInset: CGFloat { expanded ? Self.gridInset : 0 }
     var rowTrailing: CGFloat { expanded && more ? Self.scrollWidth : rowInset }
 
+    /// Top-left coordinates in the visible panel. Only the frequency list
+    /// and prediction strip offer word actions, never the grid's buffer rows.
+    func menuCell(at point: CGPoint, first: Int) -> Cell? {
+        guard category == .frequency, !isWordCompletion, rows.indices.contains(first) else { return nil }
+        let y = point.y - rowInset
+        var x = point.x - rowInset - (isPrediction ? Self.predictionHintWidth : 0)
+        guard y >= 0, y < (expanded ? Self.gridHeight : Self.height),
+              x >= 0, point.x < size.width - rowTrailing - (showsExpandButton ? 28 : 0) else { return nil }
+        let row = first + Int(y / Self.height)
+        guard rows.indices.contains(row) else { return nil }
+        for cell in rows[row].cells {
+            x -= cell.width
+            if x < 0 { return cell }
+        }
+        return nil
+    }
+
     // The system CJK font uses a constant advance for unified ideographs.
     // Measure that advance once. Mixed scripts, selectors and emoji still
     // go through the text shaper, including any user-defined phrase.
@@ -143,6 +160,30 @@ struct CandidateLayout {
             count += 1
         }
         return max(41, ceil(CGFloat(count) * ideographAdvance) + 24)
+    }
+
+    private static func split(_ option: Candidate) -> Int? {
+        guard option.isSupplementary, option.consumed > 0,
+              option.text.utf8.count > 3 * option.consumed,
+              option.text.unicodeScalars.allSatisfy({ $0.properties.isIdeographic })
+        else { return nil }
+        return option.consumed
+    }
+
+    // Demotion and display must agree about which cells fit on the strip.
+    static func compactRow(_ options: [Candidate], available: CGFloat, limit: Int) -> (cells: [Cell], width: CGFloat) {
+        let capacity = max(1, min(available, width) - 27)
+        var taken: CGFloat = 0
+        var items: [Cell] = []
+        items.reserveCapacity(min(options.count, 9, limit))
+        for (index, option) in options.prefix(min(9, limit)).enumerated() {
+            let size = min(capacity, naturalWidth(option.text))
+            guard taken + size <= capacity else { break }
+            items.append(Cell(id: index, text: option.text, width: size, number: index + 1,
+                              completionStart: split(option)))
+            taken += size
+        }
+        return (items, taken)
     }
 
     // The prediction row never has an overflow page. Its visible cells are
@@ -170,13 +211,6 @@ struct CandidateLayout {
 
     init(session: Composition, available: CGFloat, limit: Int, catalog: CharacterCatalog?) {
         let options = session.candidates
-        func split(_ option: Candidate) -> Int? {
-            guard option.isSupplementary, option.consumed > 0,
-                  option.text.utf8.count > 3 * option.consumed,
-                  option.text.unicodeScalars.allSatisfy({ $0.properties.isIdeographic })
-            else { return nil }
-            return option.consumed
-        }
         let width = min(max(1, available), Self.width)
         expanded = session.expanded
         isWordCompletion = session.isWordCompletion
@@ -196,18 +230,7 @@ struct CandidateLayout {
             CGFloat(min(5, max(1, count))) * Self.height + 2 * Self.gridInset
         }
         if !expanded {
-            let capacity = max(1, width - 27)
-            let visibleLimit = min(9, limit)
-            var taken: CGFloat = 0
-            var items: [Cell] = []
-            items.reserveCapacity(min(options.count, visibleLimit))
-            for (index, option) in options.prefix(visibleLimit).enumerated() {
-                let size = min(capacity, Self.naturalWidth(option.text))
-                guard taken + size <= capacity else { break }
-                items.append(Cell(id: index, text: option.text, width: size, number: index + 1,
-                                  completionStart: split(option)))
-                taken += size
-            }
+            let (items, taken) = Self.compactRow(options, available: width, limit: limit)
             more = items.count < options.count
             rows = .packed([Row(id: 0, cells: items, group: nil)])
             session.pageSize = max(1, items.count)
@@ -273,7 +296,7 @@ struct CandidateLayout {
             let availableWidth = max(1, usable - CGFloat(used) * slotWidth)
             let cell = Cell(id: index, text: option.text, width: min(availableWidth, CGFloat(span) * slotWidth),
                             number: cells.count + 1, detail: reading ? catalog?.readings(of: option.text) : nil,
-                            completionStart: split(option))
+                            completionStart: Self.split(option))
             cells.append(cell)
             used += span
         }

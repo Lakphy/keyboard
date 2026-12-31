@@ -105,10 +105,11 @@ struct PersonalModelTests {
         #expect(!FileManager.default.fileExists(atPath: scratch.scene.path))
         let reopened = PersonalModel(directory: scratch.url, lexicon: lexicon, scenarios: false)
         var row = ["系统", "接口"]
-        reopened.predict(&row, after: other, scenario: .general)
+        #expect(reopened.predict(&row, after: other, scenario: .general) == 0)
         #expect(row == ["系统", "接口"])
-        reopened.predict(&row, after: left, scenario: .general)
+        #expect(reopened.predict(&row, after: left, scenario: .general) == 1)
         #expect(row == ["个性化推荐", "系统", "接口"])
+        #expect(reopened.predict(&row, after: left, scenario: .general) == 1)
     }
 
     @Test func repairEvidenceTransfersToAnotherWordOnlyAfterThreeAcceptedEdits() throws {

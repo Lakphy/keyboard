@@ -74,6 +74,10 @@ private struct LivePredictionScheduler: PredictionScheduler {
     private var isolatedSpelling = false
     private let predictionScheduler: any PredictionScheduler
     private var predictionTask: Task<Void, Never>?
+    private var predictionWords: [String] = []
+    private var rankedRevision: UInt64?
+    private var forecastTask: Task<Void, Never>?
+    private var spellingRanker: SpellingRanker?
     private var cadence = TypingCadence()
     private var interruptedNumber = false
     private var lastMarked = ""
@@ -246,7 +250,8 @@ private struct LivePredictionScheduler: PredictionScheduler {
             cachedScenario = nil
             learningRevision = runtime.learningRevision
         }
-        let secure = (usage.recorder.enabled || preferences.learningEnabled || runtime.predictor != nil) && client?.secureInput != false
+        let secure = (usage.recorder.enabled || preferences.learningEnabled || runtime.predictor != nil
+            || engine.candidatePreferences.hasDemotions) && client?.secureInput != false
         if secure {
             clearContext()
             sensitiveSequence = true
@@ -369,6 +374,14 @@ private struct LivePredictionScheduler: PredictionScheduler {
             start = DispatchTime.now().uptimeNanoseconds
         } else { start = nil }
         let result = composition.handle(key, precedingDigit: precedingDigit)
+        // A fresh, editable row is the only place a cached score may be used.
+        // In particular space, digits, clicks, editing and navigation always
+        // resolve the very same candidates that the user saw.
+        if let spellingRanker, composingAfter != nil, composition === pinyin,
+           result == .refresh, case .character(let c) = key, c.isASCII && c.isLowercase,
+           !isolatedSpelling, learningRevision == runtime.learningRevision, runtime.predictor != nil {
+            spellingRanker.apply(to: pinyin, engine: engine)
+        }
         usage.measure(.conversion, start: start)
         if let alternateHead, let choice = composition.lastChoice, choice.index == confirmation,
            choice.completePair, !choice.english, !choice.assembled, !choice.segment, !choice.filtered,
@@ -417,6 +430,8 @@ private struct LivePredictionScheduler: PredictionScheduler {
     }
 
     private func clearContext() {
+        predictionWords = []
+        resetForecast()
         runtime.endLearning(for: self)
         reverseLearning = nil
         pendingSelection = nil
@@ -459,6 +474,7 @@ private struct LivePredictionScheduler: PredictionScheduler {
     }
 
     private func remember(_ text: String, in client: any TextClient, after offset: Int?) {
+        resetForecast()
         composingAfter = nil
         guard level != nil, !text.isEmpty, text.unicodeScalars.allSatisfy({ $0.properties.isIdeographic }) else {
             clearContext()
@@ -512,6 +528,39 @@ private struct LivePredictionScheduler: PredictionScheduler {
             && self.anchor == anchor && panel.revision == anchor.revision
     }
 
+    private func resetForecast() {
+        forecastTask?.cancel()
+        forecastTask = nil
+        spellingRanker = nil
+    }
+
+    private func cache(_ result: LocalForecast, after context: String, from predictor: any LocalContinuationPredictor) async {
+        guard !result.scores.isEmpty, !Task.isCancelled else { return }
+        // Cold dictionary pages must not stall an editor key on the main actor.
+        let ranked = await SpellingRanker.prepare(scores: result.scores, lexicon: engine.lexicon)
+        guard !Task.isCancelled, runtime.predictor === predictor,
+              learningRevision == runtime.learningRevision, !sensitiveSequence, !isolatedSpelling,
+              pinyin.context == context, (anchor ?? composingAfter)?.revision == panel.revision else { return }
+        spellingRanker = ranked
+    }
+
+    // Fast typing can cancel the passive prediction strip before it even
+    // starts scoring. Use that first letter to launch a context-only request
+    // instead. Never look up the spelling on a background thread or transfer
+    // a user's keystrokes, learning records or document contents to the model.
+    private func forecastForTyping() {
+        guard forecastTask == nil, let predictor = runtime.predictor, pinyin.context.utf16.count >= 2 else { return }
+        forecastTask = predictionScheduler.schedule { [weak self, context = pinyin.context] in
+            guard !Task.isCancelled, let self, self.runtime.predictor === predictor,
+                  self.learningRevision == self.runtime.learningRevision,
+                  self.composingAfter?.revision == self.panel.revision, self.pinyin.context == context,
+                  !self.sensitiveSequence, !self.isolatedSpelling else { return }
+            let result = await predictor.forecast(after: context, candidates: [], protectedPrefix: 2,
+                                                  timeout: .milliseconds(75))
+            await self.cache(result, after: context, from: predictor)
+        }
+    }
+
     private func offerPredictions(at display: ContinuousClock.Instant) async {
         guard let anchor, let client, !composition.isActive, preferences.showPredictions else { return }
         guard isAtAnchor else { clearContext(); return }
@@ -523,7 +572,8 @@ private struct LivePredictionScheduler: PredictionScheduler {
         guard !words.isEmpty else { usage.record(.predictionEmpty); return }
         // LocalQwenRow deliberately accepts Hanzi only. Hold presentation
         // choices outside the request and restore them only on a timely reply.
-        if let predictor = runtime.predictor, words.first?.unicodeScalars.first?.properties.isIdeographic == true {
+        if let predictor = runtime.predictor, pinyin.context.utf16.count >= 4,
+           words.first?.unicodeScalars.first?.properties.isIdeographic == true {
             let scheduler = predictionScheduler
             if !predictor.isReady {
                 predictor.prewarm()
@@ -533,35 +583,71 @@ private struct LivePredictionScheduler: PredictionScheduler {
                 // cancellation and can be abandoned even if the GPU is stalled.
                 let text = words.filter { $0.unicodeScalars.first?.properties.isIdeographic == true }
                 let symbols = words.filter { $0.unicodeScalars.first?.properties.isIdeographic != true }
+                let symbolSlot = words.firstIndex { $0.unicodeScalars.first?.properties.isIdeographic != true } ?? 1
                 var enriched: [String]?
-                let scoring = scheduler.schedule { [weak self, context = pinyin.context] in
+                let protectedPrefix = engine.protectedContinuationPrefix
+                forecastTask = scheduler.schedule { [weak self, context = pinyin.context] in
                     guard !Task.isCancelled, self?.anchor == anchor, self?.isAtAnchor == true,
                           self?.runtime.predictor === predictor else { return }
                     let remaining = scheduler.now.duration(to: display)
                     guard remaining > .milliseconds(15) else { return }
-                    let result = await predictor.predict(after: context, candidates: text, timeout: remaining)
-                    if !Task.isCancelled, !result.isEmpty, scheduler.now < display {
-                        var combined = result
-                        combined.insert(contentsOf: symbols, at: 1)
+                    let result = await predictor.forecast(after: context, candidates: text,
+                                                          protectedPrefix: protectedPrefix, timeout: remaining)
+                    guard !Task.isCancelled, scheduler.now < display else { return }
+                    if !result.words.isEmpty {
+                        var combined = result.words
+                        combined.insert(contentsOf: symbols, at: min(symbolSlot, combined.count))
                         enriched = Array(combined.prefix(limit))
                     }
+                    await self?.cache(result, after: context, from: predictor)
                 }
-                defer { scoring.cancel() }
                 do { try await scheduler.sleep(until: display) } catch { return }
+                guard !Task.isCancelled, self.anchor == anchor else { return }
+                forecastTask?.cancel()
+                if spellingRanker == nil { forecastTask = nil }
                 if let enriched { words = enriched }
                 guard !Task.isCancelled, self.anchor == anchor, runtime.predictor === predictor,
                       !composition.isActive, preferences.showPredictions, isAtAnchor else { return }
             }
         }
         guard !Task.isCancelled, self.anchor == anchor, !composition.isActive, preferences.showPredictions else { return }
-        let rect = client.caretRect
-        guard let screen = Self.caretScreen(rect), let level, self.anchor == anchor, panel.revision == anchor.revision else { return }
+        presentPredictions(words, at: client.caretRect, anchor: anchor)
+    }
+
+    private var candidateLimit: Int { preferences.automaticSizing ? 9 : preferences.pageSize }
+
+    private func presentPredictions(_ original: [String], at rect: NSRect, anchor: ContextAnchor, editing: Bool = false) {
+        guard self.anchor == anchor, panel.revision == anchor.revision else { return }
+        guard let screen = Self.caretScreen(rect), let level, learningRevision == runtime.learningRevision else {
+            if editing { clearContext() }
+            return
+        }
+        let limit = candidateLimit
+        let policy = engine.candidatePreferences
+        predictionWords = policy.hasBlockedWords ? original.filter { !policy.isBlocked($0) } : original
+        let previous = editing ? panel.predictions(for: self)?.selection : nil
+        var words = predictionWords
+        if let demoted = policy.demotions(input: nil, after: pinyin.context) {
+            let layout = CandidateLayout(predictions: words, available: screen.visibleFrame.width - 10, limit: limit)
+            let visible = layout.rows.first?.cells.count ?? 0
+            CandidatePriority.lower(&words, in: 0..<visible, demoted: demoted) { $0 }
+        }
+        if words.isEmpty {
+            panel.dismiss(for: self)
+            self.anchor = ContextAnchor(offset: anchor.offset, revision: panel.revision)
+            usage.resetContext()
+            return
+        }
         panel.showPredictions(for: self, words: words, at: rect, on: screen, clientLevel: level, limit: limit) { [weak self] key in
             guard let self, self.anchor != nil, !self.composition.isActive else { return }
             self.send(key)
         }
         if self.anchor == anchor {
-            if let strip = panel.predictions(for: self) { usage.shown(strip.cells) }
+            if editing, panel.revision == anchor.revision { clearContext(); return }
+            if let strip = panel.predictions(for: self) {
+                if let previous { panel.highlightPrediction(for: self, at: min(previous, strip.cells.count - 1)) }
+                usage.shown(strip.cells, editing: editing)
+            }
             self.anchor = ContextAnchor(offset: anchor.offset, revision: panel.revision)
         }
     }
@@ -574,8 +660,10 @@ private struct LivePredictionScheduler: PredictionScheduler {
             predictionTask?.cancel()
             predictionTask = nil
             if panel.predictions(for: self) != nil { usage.resumedTyping() }
+            predictionWords = []
             if preferences.learningEnabled || runtime.predictor != nil || usage.comparing { composingAfter = anchor }
             anchor = nil
+            forecastForTyping()
             // The next spelling replaces the current row in the same panel.
             return false
         }
@@ -595,6 +683,7 @@ private struct LivePredictionScheduler: PredictionScheduler {
             return true
         case .commit(let index):
             let text = strip.cells[index].text
+            guard !engine.candidatePreferences.isBlocked(text) else { clearContext(); return true }
             if index > 0, preferences.learningEnabled, preferences.enhancedLearning,
                let first = strip.cells.first?.text, first != text, !Self.isSensitive(pinyin.context + first) {
                 pendingSelection = (nil, text, first)
@@ -697,9 +786,18 @@ private struct LivePredictionScheduler: PredictionScheduler {
                 if level == nil { level = client.clientLevel }
             }
             let change: StripUpdate = textChanged ? cadence.record(at: CACurrentMediaTime()) : .interaction
+            if composition === pinyin, rankedRevision != pinyin.revision, !isolatedSpelling, !sensitiveSequence,
+               pinyin.allowsCandidateEdits {
+                let demoted = engine.candidatePreferences.demotions(input: pinyin.raw, after: pinyin.context)
+                pinyin.applyDemotions(demoted) { words in
+                    CandidateLayout.compactRow(words, available: (screen?.visibleFrame.width ?? .infinity) - 10,
+                                               limit: candidateLimit).cells.count
+                }
+                rankedRevision = pinyin.revision
+            }
             panel.show(for: self, session: composition,
                        at: lastCaret ?? NSRect(origin: NSEvent.mouseLocation, size: .zero),
-                       on: screen, clientLevel: level ?? 0, limit: preferences.automaticSizing ? 9 : preferences.pageSize,
+                       on: screen, clientLevel: level ?? 0, limit: candidateLimit,
                        catalog: engine.catalog, deferPresentation: deferPresentation,
                        change: change, resolveCaret: resolveCaret) { [weak self] key in
                 self?.send(key)
@@ -709,6 +807,58 @@ private struct LivePredictionScheduler: PredictionScheduler {
             }
         }
         return true
+    }
+}
+
+extension InputSession: CandidateMenuSource {
+    // Popup menus run their own event loop. Check the live IMK range and
+    // exact candidate again when the user chooses a command.
+    private func canEditCandidate(at index: Int, text: String, revision: UInt64) -> Bool {
+        guard let client, composition === pinyin, !sensitiveSequence, !isolatedSpelling, preferences.canEditCandidates,
+              engine.candidatePreferences.available, !text.isEmpty,
+              text.unicodeScalars.allSatisfy({ $0.properties.isIdeographic }),
+              !Self.isSensitive(pinyin.context + text), !client.secureInput,
+              confirmedOffset(in: client, verifying: true) != nil,
+              panel.revision == revision, learningRevision == runtime.learningRevision else { return false }
+        if pinyin.isActive {
+            guard pinyin.allowsCandidateEdits, pinyin.candidates.indices.contains(index) else { return false }
+            let word = pinyin.candidates[index]
+            return word.text == text && word.consumed == pinyin.raw.utf8.count
+        }
+        guard let anchor, anchor.revision == revision, preferences.showPredictions,
+              let strip = panel.predictions(for: self), strip.cells.indices.contains(index) else { return false }
+        return strip.cells[index].text == text
+    }
+
+    func candidateMenu(at index: Int, text: String) -> CandidateMenu? {
+        let revision = panel.revision
+        guard canEditCandidate(at: index, text: text, revision: revision) else { return nil }
+        let code = pinyin.isActive ? pinyin.raw : nil
+        let lowered = engine.candidatePreferences.demotions(input: code, after: pinyin.context)?(text) == true
+        return CandidateMenu(isDemoted: lowered) { [weak self] operation in
+            guard let self, canEditCandidate(at: index, text: text, revision: revision) else { return }
+            do {
+                if operation == .forget {
+                    try runtime.deleteCandidate(text)
+                    learningRevision = runtime.learningRevision
+                    reverseLearning = nil
+                    resetForecast()
+                    if pinyin.isActive { _ = pinyin.refresh() }
+                } else {
+                    try engine.candidatePreferences.setDemoted(operation == .demote, text: text,
+                                                               input: code, after: pinyin.context)
+                }
+            } catch {
+                preferences.reportLearningError("无法保存候选词更改，请检查数据目录的写入权限。")
+                return
+            }
+            if pinyin.isActive {
+                rankedRevision = nil
+                _ = apply(.refresh)
+            } else if let anchor, let client {
+                presentPredictions(predictionWords, at: client.caretRect, anchor: anchor, editing: true)
+            }
+        }
     }
 }
 

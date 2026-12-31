@@ -89,6 +89,20 @@ final class PersonalModel {
             return pages[pageIndex(id)][id] ?? []
         }
 
+        mutating func forget(_ text: String) -> Bool {
+            var changed = false
+            // Both accepted and rejected words are retained in these rows.
+            // Remove empty rows to keep the snapshot valid on next launch.
+            for i in pages.indices {
+                for (id, row) in pages[i] where row.contains(where: { $0.word == text }) {
+                    let remaining = row.filter { $0.word != text }
+                    pages[i][id] = remaining.isEmpty ? nil : remaining
+                    changed = true
+                }
+            }
+            return changed
+        }
+
         mutating func observe(_ feature: String, word: String, rejected: String? = nil) {
             let id = key(feature), page = pageIndex(id)
             let row = pages[page][id] ?? []
@@ -124,7 +138,7 @@ final class PersonalModel {
     private let file: File?
     private let scenarioFile: File?
     private var revision: UInt64 = 0
-    private var strikes: [String: (count: Int, step: Int)] = [:]
+    private var strikes: [String: (count: Int, step: Int, word: Int)] = [:]
     private var lastDoubleStrike: Int?
     private var cachedContext: ContextEvidence?
 
@@ -178,6 +192,19 @@ final class PersonalModel {
 
     func flush() { file?.flush(); scenarioFile?.flush() }
 
+    func forget(_ text: String) {
+        revision &+= 1
+        cachedContext = nil
+        let word = text.hashValue
+        strikes = strikes.filter { $0.value.word != word }
+        lastDoubleStrike = strikes.values.filter { $0.count >= 2 }.map(\.step).max()
+        let oldRevision = terms.revision
+        terms.forget(text)
+        if terms.revision != oldRevision { global.terms = terms.records }
+        if global.forget(text) || terms.revision != oldRevision { file?.stage(global) }
+        if local?.forget(text) == true, let local { scenarioFile?.stage(local) }
+    }
+
     private static func valid(_ text: String) -> Bool {
         (3...18).contains(text.utf8.count) && text.unicodeScalars.allSatisfy { (0x4e00..<0xa000).contains($0.value) }
     }
@@ -210,7 +237,8 @@ final class PersonalModel {
     }
 
     func learn(input: String?, text: String, after context: String, rejected: String?,
-               scenario: InputScenario, correct: Bool) -> (() -> Void)? {
+               scenario: InputScenario, correct: Bool,
+               isBlocked: (String) -> Bool = { _ in false }) -> (() -> Void)? {
         revision &+= 1
         guard Self.valid(text) else { terms.reset(); return nil }
         cachedContext = nil
@@ -220,7 +248,7 @@ final class PersonalModel {
         let loser = rejected.flatMap { Self.valid($0) && $0 != text ? $0 : nil }
         let stamp = revision, previous = global, previousScene = local
         let oldRevision = terms.revision
-        let undoTerm = terms.learn(input: input, text: text, context: context)
+        let undoTerm = terms.learn(input: input, text: text, context: context, isBlocked: isBlocked)
         if terms.revision != oldRevision { global.terms = terms.records }
         let history = History(context)
         let key = feedbackKey(input: input, after: context, scenario: scenario)
@@ -257,7 +285,7 @@ final class PersonalModel {
                 self.lastDoubleStrike = nil
             }
             let prior = oldStrike.flatMap { previous.step - $0.step < 64 ? $0.count : nil } ?? 0
-            self.strikes[strike] = (min(3, prior + 1), previous.step)
+            self.strikes[strike] = (min(3, prior + 1), previous.step, text.hashValue)
             if prior > 0 { self.lastDoubleStrike = previous.step }
             self.stage(sceneChanged: sceneChanged)
         }
@@ -422,16 +450,25 @@ extension PersonalModel {
         return entry.count >= 2 && global.step - entry.step < 64
     }
 
+    /// A model vote is allowed to introduce a word beyond the decoder's
+    /// shortlist. It must still obey explicit corrections of that very word.
+    func vetoesForecast(_ text: String, input: String, after context: String, scenario: InputScenario) -> Bool {
+        guard canVetoByStrike else { return false }
+        return veto(text, key: feedbackKey(input: input, after: context, scenario: scenario), signal: nil)
+    }
+
     /// At most one verified, full-consumption alternative can jump ahead.
     /// Never move supplementary completions, partial paths, or emoji into first.
+    /// Return whether a subsequent model must respect the personal decision.
+    @discardableResult
     func rank(_ row: inout [Candidate], input: String, after context: String,
-              scenario: InputScenario, learned: Bool, eligible: (String) -> Bool = { _ in true }) {
+              scenario: InputScenario, learned: Bool, eligible: (String) -> Bool = { _ in true }) -> Bool {
         let n = input.utf8.count
         guard row.count > 1, let head = row.first, head.consumed == n,
-              !head.isSupplementary, Self.valid(head.text), global.step > 0 || !strikes.isEmpty else { return }
+              !head.isSupplementary, Self.valid(head.text), global.step > 0 || !strikes.isEmpty else { return false }
         let scores = evidence(context, scenario: scenario, input: input)
         let key = canVetoByStrike ? feedbackKey(input: input, after: context, scenario: scenario) : nil
-        guard !scores.isEmpty || key != nil else { return }
+        guard !scores.isEmpty || key != nil else { return false }
         let first = scores[head.text]
         let blocked = veto(head.text, key: key, signal: first)
         let lead = first?.score ?? 0
@@ -448,13 +485,16 @@ extension PersonalModel {
             best = gain
         }
         if let winner { row.insert(row.remove(at: winner), at: 0) }
+        return winner != nil || first?.strong == true || blocked || scores.values.contains(where: \.rejected)
     }
 
-    func predict(_ words: inout [String], after context: String, scenario: InputScenario) {
-        guard !context.isEmpty, global.step > 0 || !strikes.isEmpty else { return }
+    /// Return the prefix that must survive a downstream language model.
+    @discardableResult
+    func predict(_ words: inout [String], after context: String, scenario: InputScenario) -> Int {
+        guard !context.isEmpty, global.step > 0 || !strikes.isEmpty else { return 0 }
         let scores = evidence(context, scenario: scenario, input: nil)
         let key = canVetoByStrike ? feedbackKey(input: nil, after: context, scenario: scenario) : nil
-        guard !scores.isEmpty || key != nil else { return }
+        guard !scores.isEmpty || key != nil else { return 0 }
         let head = words.first ?? ""
         let first = scores[head]
         let blocked = veto(head, key: key, signal: first)
@@ -481,5 +521,9 @@ extension PersonalModel {
            let i = words.indices.dropFirst().first(where: { !veto(words[$0], key: key, signal: scores[words[$0]]) }) {
             words.insert(words.remove(at: i), at: 0)
         }
+        if let best { return best.position + 1 }
+        // Even with an unchanged row, never override a confirmed preference
+        // or promote a rejected alternative back into the first slot.
+        return blocked || first?.strong == true || key != nil || scores.values.contains(where: \.rejected) ? 1 : 0
     }
 }

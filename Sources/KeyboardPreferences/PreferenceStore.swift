@@ -14,12 +14,30 @@ public final class PreferenceStore {
         var persistTopics = false
         var enhancedLearning = false
         var separateScenarios = false
-        var diagnosticsEnabled = true
+        var diagnosticsEnabled = false
         var captureChoices = false
 
-        init() {}
+        init(enableLocalFeatures: Bool = true) {
+            if enableLocalFeatures { self = withAllLocalFeatures }
+        }
+
+        var withAllLocalFeatures: Self {
+            var enabled = self
+            enabled.showPredictions = true
+            enabled.localQwenEnabled = true
+            enabled.learningEnabled = true
+            enabled.persistTopics = true
+            enabled.enhancedLearning = true
+            enabled.separateScenarios = true
+            enabled.diagnosticsEnabled = true
+            enabled.captureChoices = true
+            return enabled
+        }
 
         init(from decoder: Decoder) throws {
+            // Only a fresh install gets the new defaults. A saved file keeps the
+            // previous defaults for missing keys, including disabled child options.
+            self.init(enableLocalFeatures: false)
             let values = try decoder.container(keyedBy: CodingKeys.self)
             pageSize = min(9, max(5, try values.decode(Int.self, forKey: .pageSize)))
             // Older releases always wrote the default 7, even if the user never changed it.
@@ -34,9 +52,8 @@ public final class PreferenceStore {
             if enhancedLearning {
                 separateScenarios = try values.decodeIfPresent(Bool.self, forKey: .separateScenarios) ?? false
             }
-            if values.contains(.diagnosticsEnabled) {
-                diagnosticsEnabled = try values.decode(Bool.self, forKey: .diagnosticsEnabled)
-            }
+            diagnosticsEnabled = values.contains(.diagnosticsEnabled)
+                ? try values.decode(Bool.self, forKey: .diagnosticsEnabled) : true
             if diagnosticsEnabled {
                 captureChoices = try values.decodeIfPresent(Bool.self, forKey: .captureChoices) ?? false
             }
@@ -52,13 +69,15 @@ public final class PreferenceStore {
     }
 
     private var options = Options()
-    private let directory: URL
+    private let directory: URL?
     private var canWriteOptions = true
     private var canWritePhrases = true
     public private(set) var phrases: [UserPhrase] = []
     private(set) var isUpdating = false
-    var errorMessage: String?
+    public var canEditCandidates: Bool { !isUpdating && canWritePhrases }
+    public internal(set) var errorMessage: String?
     @ObservationIgnored public var onChange: (() -> Void)?
+    @ObservationIgnored public var onPhraseAdded: ((String) -> Void)?
     @ObservationIgnored public var clearLearning: (() -> Void)?
     @ObservationIgnored public var loadDiagnostics: (@MainActor () async throws -> DiagnosticsReport)?
     @ObservationIgnored public var clearDiagnostics: (@MainActor () async throws -> Void)?
@@ -97,6 +116,8 @@ public final class PreferenceStore {
     }
 
     public var qwenAvailable = false
+    // Transient process status is never written to preferences.json.
+    public var qwenStatus: String?
 
     public var localQwenEnabled: Bool {
         get { options.localQwenEnabled }
@@ -148,6 +169,26 @@ public final class PreferenceStore {
         errorMessage = message
     }
 
+    var canEnableAllLocalFeatures: Bool {
+        directory != nil && canWriteOptions && options != options.withAllLocalFeatures
+    }
+
+    func enableAllLocalFeatures() {
+        guard canEnableAllLocalFeatures else { return }
+        set(\.self, options.withAllLocalFeatures)
+    }
+
+    /// A trial can change typing options without reading or writing the user's
+    /// preferences, personal dictionary, or learning and diagnostics settings.
+    public static func preview() -> PreferenceStore {
+        PreferenceStore(inMemory: Options(enableLocalFeatures: false))
+    }
+
+    private init(inMemory options: Options) {
+        self.options = options
+        directory = nil
+    }
+
     public convenience init() {
         self.init(directory: URL.applicationSupportDirectory.appending(path: "keyboard", directoryHint: .isDirectory))
     }
@@ -160,8 +201,8 @@ public final class PreferenceStore {
         } catch {
             canWriteOptions = false
             // An unreadable preferences file may contain an explicit opt-out.
-            options.diagnosticsEnabled = false
-            errorMessage = "无法读取 preferences.json，已暂停诊断，其他选项暂用默认设置。\n\(error.localizedDescription)"
+            options = Options(enableLocalFeatures: false)
+            errorMessage = "无法读取 preferences.json，已暂停个人学习、千问增强和诊断，其他选项暂用默认设置。\n\(error.localizedDescription)"
         }
         do {
             phrases = try Self.load([UserPhrase].self, from: directory.appending(path: "phrases.json")) ?? []
@@ -197,7 +238,11 @@ public final class PreferenceStore {
         if !updated.enhancedLearning { updated.separateScenarios = false }
         guard updated != options else { return }
         do {
-            try Self.save(updated, to: directory.appending(path: "preferences.json"))
+            if let directory {
+                try Self.save(updated, to: directory.appending(path: "preferences.json"))
+            } else if updated.learningEnabled || updated.diagnosticsEnabled || updated.localQwenEnabled {
+                return
+            }
         } catch {
             // Failed writes must never start collecting data. A request to
             // stop takes effect immediately, even on a read-only volume.
@@ -230,6 +275,20 @@ public final class PreferenceStore {
             }
             return (result, ())
         }
+        if original != phrase { onPhraseAdded?(phrase.text) }
+    }
+
+    /// A confirmed candidate deletion covers every spelling of the same
+    /// text, including imported entries. Never race a dictionary import.
+    public func removePhrases(matching text: String) throws {
+        guard let directory else { return }
+        guard canWritePhrases else { throw PhraseError.unavailable }
+        guard !isUpdating else { throw PhraseError.busy }
+        guard phrases.contains(where: { $0.text == text }) else { return }
+        let remaining = phrases.filter { $0.text != text }
+        try Self.save(remaining, to: directory.appending(path: "phrases.json"))
+        phrases = remaining
+        onChange?()
     }
 
     func remove(_ selected: Set<UserPhrase>) async throws {
@@ -249,7 +308,7 @@ public final class PreferenceStore {
     private func update<Report: Sendable>(
         _ change: @escaping @Sendable ([UserPhrase]) throws -> ([UserPhrase], Report)
     ) async throws -> Report {
-        guard canWritePhrases else { throw PhraseError.unavailable }
+        guard let directory, canWritePhrases else { throw PhraseError.unavailable }
         guard !isUpdating else { throw PhraseError.busy }
         isUpdating = true
         defer { isUpdating = false }

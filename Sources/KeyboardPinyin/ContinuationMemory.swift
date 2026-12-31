@@ -80,7 +80,8 @@ public final class ContinuationMemory: Sendable {
             }
         }
 
-        func predictions(after context: String, baseline: [String], topics: [UInt64: Topic]) -> [String] {
+        func predictions(after context: String, baseline: [String], topics: [UInt64: Topic],
+                         protectedPrefix: inout Int) -> [String] {
             let keys = keys(for: context)
             guard !keys.isEmpty else { return baseline }
             var result = baseline
@@ -118,6 +119,9 @@ public final class ContinuationMemory: Sendable {
                         slot = 0
                     }
                     let position = min(slot, result.firstIndex(of: choice.text) ?? result.count)
+                    // Evidence still counts when the generic engine happened
+                    // to put the user's established choice in this slot.
+                    protectedPrefix = max(protectedPrefix, position + 1)
                     result.removeAll { $0 == choice.text }
                     result.insert(choice.text, at: position)
                     // Leave room for the static model. Never replace the whole row.
@@ -138,7 +142,9 @@ public final class ContinuationMemory: Sendable {
                     let recent = step - best.previous < Topic.window / 4
                     let established = topics[AssociationModel.history(result[0])] != nil
                     let promote = best.rank == 1 && recent && !established
-                    result.insert(text, at: promote ? 0 : max(1, best.rank - 2))
+                    let position = promote ? 0 : max(1, best.rank - 2)
+                    protectedPrefix = max(protectedPrefix, position + 1)
+                    result.insert(text, at: position)
                 }
             }
             return result
@@ -213,6 +219,10 @@ public final class ContinuationMemory: Sendable {
         private var filter = TermFilter()
         private var step = 0
         var isEmpty: Bool { hits.isEmpty }
+
+        fileprivate mutating func forget(_ key: UInt64) {
+            hits[key] = nil
+        }
 
         fileprivate mutating func observe(_ word: String, at now: Int, support: Double = 1) {
             step = now
@@ -398,20 +408,27 @@ public final class ContinuationMemory: Sendable {
     }
 
     public func predictions(after context: String, baseline: [String], limit: Int) -> [String] {
+        var protection = 0
+        return predictions(after: context, baseline: baseline, limit: limit, protectedPrefix: &protection)
+    }
+
+    func predictions(after context: String, baseline: [String], limit: Int, protectedPrefix: inout Int) -> [String] {
         guard limit > 0 else { return [] }
         let current = state.withLock { $0 }
-        let ranked = current.snapshot.predictions(after: context, baseline: baseline, topics: current.topics)
+        let ranked = current.snapshot.predictions(after: context, baseline: baseline, topics: current.topics,
+                                                  protectedPrefix: &protectedPrefix)
         return Array(ranked.prefix(limit))
     }
 
     /// A word confirmed using full Pinyin can guide the next abbreviation.
     /// Only rerank verified readings in this group. An unrelated frequent
     /// continuation cannot take a slot or suppress a same-code preference.
-    func prioritize(_ row: inout [String], after context: String) {
-        guard row.count > 1, context.unicodeScalars.dropFirst().first != nil else { return }
+    @discardableResult
+    func prioritize(_ row: inout [String], after context: String) -> Bool {
+        guard row.count > 1, context.unicodeScalars.dropFirst().first != nil else { return false }
         let snapshot = state.withLock { $0.snapshot }
         guard !snapshot.histories.isEmpty, let key = snapshot.keys(for: context, limit: 1).first,
-              let choices = snapshot.histories[key] else { return }
+              let choices = snapshot.histories[key] else { return false }
         var best = 0.0, rival = 0.0, winner = 0
         for choice in choices where choice.directEvidence > 0 {
             guard let i = row.firstIndex(of: choice.text) else { continue }
@@ -424,8 +441,31 @@ public final class ContinuationMemory: Sendable {
                 rival = max(rival, value)
             }
         }
-        guard winner > 0, best >= 1.8, best > rival * 1.15 else { return }
-        row.insert(row.remove(at: winner), at: 0)
+        guard best >= 1.8, best > rival * 1.15 else { return false }
+        if winner > 0 { row.insert(row.remove(at: winner), at: 0) }
+        return true
+    }
+
+    func forget(_ text: String) {
+        let save = state.withLock { state in
+            state.lastChange = nil
+            guard Self.validWord(text) else { return false }
+            let term = AssociationModel.history(text)
+            state.topics[term] = nil
+            state.familiar?.forget(term)
+            // Each confirmation can also be stored under several shorter
+            // suffixes. All of them must lose the word, including backoffs.
+            var changed = false
+            for (key, row) in state.snapshot.histories where row.contains(where: { $0.text == text }) {
+                let remaining = row.filter { $0.text != text }
+                state.restore(key, row: remaining.isEmpty ? nil : remaining)
+                changed = true
+            }
+            guard changed, url != nil else { return false }
+            state.dirty = true
+            return true
+        }
+        if save { writer.async { self.saveIfNeeded() } }
     }
 
     public func clear() {

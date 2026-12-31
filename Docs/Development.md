@@ -12,31 +12,34 @@
 
 ## 构建与预览
 
-本机私有训练快照的校验、迁移和复原步骤见[离线归档](../OfflineData/README.md)。普通构建只依赖源码分支中的成品资源。运行 `make offline-verify` 可在禁止对外 IP 连接的环境里执行构建与验证。
-
-在项目根目录执行以下命令。
+从 0.16.0 起，DMG 和 ZIP 都包含本机千问。**只有从源码构建才需要准备组件。** 首次克隆或清空 `build/` 后，在项目根目录执行以下命令。
 
 ```sh
+make qwen-assets
 make app
 make preview
 ```
 
-`make app` 生成 `build/keyboard.app`，包含输入服务、词库索引、中文和英文资源、[应用图标](../Packaging/keyboard.icon)及[菜单图标](../Tools/Icons.swift)。[浅色和深色预览](Icons/keyboard.png)展示这两类图标。构建只使用本机临时签名。
+`make qwen-assets` 从 Hugging Face 和 GitHub 获取固定版本的 Qwen3-0.6B-Base Q4_K_M 模型、llama.cpp b7928 库归档和头文件，共约 427 MB。[准备脚本](../Tools/Language/LocalQwen/prepare.sh)逐件校验 SHA-256，复用 `build/v19/qwen/` 中通过校验的文件。后续可直接运行 `make app`。构建缺少合格组件时会停止，不会自动联网或生成缺少模型的安装包。不要把缓存加入版本控制。
 
-`make preview` 打开独立的试打窗口，无需安装或切换系统输入源。预览与已安装版本共用设置、个人词库和学习记录。在预览中改动这些数据也会影响正式输入源。
+已有[离线归档](../OfflineData/README.md)时，可用 `python3 -B Tools/Offline/archive.py stage --group qwen` 代替下载。准备好组件后，运行 `make offline-verify` 可在禁止对外 IP 连接的环境里执行构建与验证。
+
+`make app` 生成 `build/keyboard.app`，这是独立安装助手（`org.lakphy.keyboard`）。它在 `Contents/Helpers/keyboard.app` 内嵌签名的输入法（`org.lakphy.inputmethod.keyboard`），其中包含输入服务、词库索引、中文和英文资源、[应用图标](../Packaging/keyboard.icon)及[菜单图标](../Tools/Icons.swift)。[浅色和深色预览](Icons/keyboard.png)展示这两类图标。构建只使用本机临时签名。
+
+`make preview` 打开独立的试打窗口，无需安装或切换系统输入源。试打使用内存设置，不读写个人词库、学习记录或诊断数据，不启动千问进程。直接打开 `build/keyboard.app` 可以体验安装流程，点击「安装并启用」才会向系统添加输入法。
 
 预览和应用自检不记录日常诊断。已安装的输入源可从设置中打开「诊断」，也可通过命令行查看[本机汇总与指标定义](Diagnostics.md)。
 
 ## 验证
 
-[v26 输入延迟复测](Performance-v26.md)包含 keyboard 与 Apple 简体拼音的前台配对数据、三版引擎耗时和复测命令。实机对照需独立运行，会临时切换前台应用和输入源。
+[v26 输入延迟复测](Performance-v26.md)包含 keyboard 与 Apple 简体拼音的前台配对数据、三版引擎耗时和复测命令。[内置千问复测](Qwen-v21.md)覆盖新装、预热与连续打字。实机对照需独立运行，会临时切换前台应用和输入源。
 
 在已登录图形桌面的 Mac 上运行 `make verify`。此命令不会安装输入法或更改当前输入源。它依次执行下表前六项。
 
 | 命令 | 检查内容 |
 | --- | --- |
 | `make test` | 版本与草稿保护、引擎、选词会话、设置、学习记录、视图布局及 NSTextView 交互 |
-| `make check` | 应用包签名、图标引用、独立连接名的 IMKServer 和 48 轮跨帧交互 |
+| `make check` | 安装助手与输入法签名、内置千问文件摘要和实际评分、临时目录安装、试打词库、图标引用、独立连接名的 IMKServer 和 48 轮跨帧交互 |
 | `make check-mixed` | 对照加入英文前后的拼音候选和预编辑文字，逐条校验词库中 j、q、x 后的 v 和 u 拼写，并验证所有笔顺编码的汉字候选和消耗长度。详见[混排记录](English/mixed.md) |
 | `python3 -B Tests/Regression/replay_check.py .build/release/keyboard-tool build/pinyin.kbd build/contexts.kbl` | 用合成序列检查学习顺序、预测因果关系和换场隔离 |
 | `python3 Tests/Regression/compare.py` | 80 组拼音固定样本，检查首选和前七项命中数 |
@@ -59,12 +62,12 @@ make preview
 | 命令 | 对系统的影响 |
 | --- | --- |
 | `make status` | 查询当前输入源和 keyboard 的启用状态 |
-| `make install` | 安装到当前用户的 `~/Library/Input Methods/keyboard.app` 并注册。可在「系统设置 → 键盘 → 文本输入 → 编辑」手动添加 |
+| `make install` | 安装到当前用户的 `~/Library/Input Methods/keyboard.app` 并注册。可在「系统设置 → 键盘 → 文字输入 → 编辑」手动添加 |
 | `make enable` | 完成安装、注册和启用，保留已有输入源。可在菜单栏选择 keyboard |
 
-更新时，[安装脚本](../Scripts/install.sh)校验旧包标识，在 `build/backup.*/previous-bundle` 保留上一版本。旧输入服务仍在运行时可能需要注销后重新登录。
+图形助手在更新时会在输入法目录下保留一份隐藏备份 `.keyboard-previous`。命令行更新时，[安装脚本](../Scripts/install.sh)校验旧包标识，在 `build/backup.*/previous-bundle` 保留上一版本。旧输入服务仍在运行时可能需要注销后重新登录。
 
-移除前切到其他输入源，在系统设置中移除 keyboard，再把上述应用包移到废纸篓。个人词库仍保存在[用户数据目录](Usage.md#用户词库)。
+移除前切到其他输入源，在系统设置中移除 keyboard，再把上述应用包移到废纸篓。如曾使用图形助手，可一并移除「应用程序」中的 keyboard 和隐藏备份。个人词库仍保存在[用户数据目录](Usage.md#用户词库)。
 
 ## 代码结构
 
@@ -81,7 +84,7 @@ make preview
 
 ## v19 模型与复测
 
-普通构建直接打包已训练的资源。仅在重建时需要 Python 训练环境。[训练与导出](Training-v19.md)列出数据、命令和校验方式。[引擎报告](Engine-v19.md)区分简拼、无按键续词、跨篇学习和选装千问。基础引擎离线运行，构建、安装、单元测试均不自动准备千问组件。
+普通构建直接打包已训练的资源。仅在重建时需要 Python 训练环境。[训练与导出](Training-v19.md)列出数据、命令和校验方式。[引擎报告](Engine-v19.md)记录早期版本的简拼、无按键续词与跨篇学习。[千问复测](Qwen-v20.md)记录拼音候选、纠错、上屏后预测与按键耗时的对照。
 
 ## 词库
 

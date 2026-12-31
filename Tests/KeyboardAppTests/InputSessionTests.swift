@@ -168,3 +168,39 @@ extension InputSessionTests {
         #expect(editor.string == "mumu")
     }
 }
+
+extension InputSessionTests {
+    @Test func trialEditorRetainsMarkedTextAndFocusDuringCandidateEdits() throws {
+        _ = NSApplication.shared
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Lexicon.build(tsv: "tian\t天\t900\ntian\t田\t800\ntian\t填\t700", to: file)
+        let runtime = try Runtime(lexicon: Lexicon(url: file), testMode: true, preview: true)
+        Runtime.shared = runtime
+        let trial = Preview()
+        let editor = trial.editor
+        let panel = runtime.panel
+        defer { editor.session.hide(); Runtime.shared = nil }
+        panel.alphaValue = 0.001
+        panel.ignoresMouseEvents = true
+        trial.window.contentView?.layoutSubtreeIfNeeded()
+        editor.sample("tian")
+        let marked = editor.markedRange()
+        let position = editor.selectedRange()
+        let left = CGPoint(x: 15, y: 14)
+        let menu = try #require(panel.candidateMenu(at: left))
+        menu.performActionForItem(at: try #require(menu.items.firstIndex { $0.title == "降低优先级" }))
+        #expect(editor.session.composition.candidates.prefix(3).map(\.text) == ["田", "填", "天"])
+        #expect(editor.string == "tian" && editor.hasMarkedText())
+        #expect(editor.selectedRange() == position && editor.markedRange() == marked)
+        #expect(trial.window.firstResponder === editor)
+        let second = try #require(panel.candidateMenu(at: left))
+        let confirmation = try #require(second.items.first { $0.title == "彻底删除此词" }?.submenu)
+        #expect(confirmation.items.first?.title == "确认删除「田」")
+        confirmation.performActionForItem(at: 0)
+        #expect(editor.string == "tian" && editor.hasMarkedText() && trial.window.firstResponder === editor)
+        #expect(editor.session.composition.candidates.prefix(2).map(\.text) == ["填", "天"])
+        editor.session.send(.space)
+        #expect(editor.string == "填" && !editor.hasMarkedText())
+    }
+}

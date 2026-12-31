@@ -80,13 +80,14 @@ struct PredictionActionTests {
         pending?.resume()
         pending = nil
     }
-    func predict(after context: String, candidates: [String], timeout: Duration) async -> [String] {
+    var scores: [String: Double] = [:]
+    func forecast(after context: String, candidates: [String], protectedPrefix: Int, timeout: Duration) async -> LocalForecast {
         requests.append(context)
         budgets.append(timeout)
         fallback = candidates
         if hold { await withCheckedContinuation { pending = $0 } }
         cancelledOnReturn.append(Task.isCancelled)
-        return ["模型已返回"]
+        return LocalForecast(words: ["模型已返回"], scores: scores)
     }
 }
 
@@ -167,6 +168,10 @@ struct PredictionActionTests {
             tian qi\t天气\t950
             mi ma\t密码\t940
             pan yan\t攀岩\t950
+            bei jing\t北京\t45000
+            bei jing\t背景\t1500
+            bei\t北\t1000
+            jing\t京\t1000
             sheng ri kuai le\t生日快乐\t950
             """, to: file)
         runtime = try Runtime(lexicon: Lexicon(url: file), testMode: true, testDirectory: directory,
@@ -293,6 +298,9 @@ struct PredictionActionTests {
         #expect(try !tab())
         #expect(!runtime.panel.isVisible)
         #expect(session.composition.context.isEmpty)
+        // The test client always appends. Restore a valid insertion point so
+        // the next commit can be verified as adjacent to its marked text.
+        editor.selection.location = editor.inserted.utf16.count
         _ = try await offer()
         #expect(try !tab(.shift))
         #expect(!runtime.panel.isVisible)
@@ -316,8 +324,7 @@ struct PredictionActionTests {
 
     private func modelSession() throws -> (InputSession, ManualPredictionScheduler) {
         try enableModel()
-        #expect(runtime.predictor == nil && !predictor.isReady)
-        runtime.preferences.localQwenEnabled = true
+        #expect(runtime.predictor === predictor && predictor.isReady)
         let clock = ManualPredictionScheduler(predictor)
         return (InputSession(client: editor, runtime: runtime, predictionScheduler: clock), clock)
     }
@@ -494,10 +501,12 @@ extension PredictionSessionTests {
         #expect(InputScenario.classify(nil) == .general)
     }
 
-    @Test func scenariosAreOptInAndBoundToTheActiveInputSession() {
+    @Test func scenariosRespectParentSwitchesAndAreBoundToTheActiveInputSession() {
         defer { cleanup() }
         let settings = runtime.preferences
         settings.showPredictions = false
+        settings.enhancedLearning = false
+        settings.learningEnabled = false
         editor.scenario = .chat
         confirm()
         settings.learningEnabled = true
@@ -739,10 +748,11 @@ extension PredictionSessionTests {
         #expect(!(try items()).contains { $0.mass < 0 })
     }
 
-    @Test func defaultOffPersistsOnlyOptedInPairsAndClearsEvenWhileDisabled() {
+    @Test func learningPersistsOnlyEnabledPairsAndClearsEvenWhileDisabled() {
         defer { cleanup() }
         let settings = runtime.preferences
-        #expect(!settings.learningEnabled)
+        #expect(settings.learningEnabled && runtime.engine.continuationMemory != nil)
+        settings.learningEnabled = false
         #expect(runtime.engine.continuationMemory == nil)
         confirm()
         runtime.flushLearning()
@@ -784,7 +794,7 @@ extension PredictionSessionTests {
             runtime.flushLearning()
         }
         settings.showPredictions = false
-        settings.learningEnabled = true
+        settings.persistTopics = false
         choose()
         choose()
         #expect(!hasTopics())
@@ -946,12 +956,12 @@ extension PredictionSessionTests {
 }
 
 extension PredictionSessionTests {
-    @Test func diagnosticsCountSelectionsButOnlySampleOptedInNondefaultChoices() async throws {
+    @Test func diagnosticsCountSelectionsButSampleNondefaultChoicesOnlyWhenEnabled() async throws {
         defer { cleanup() }
         let settings = runtime.preferences
-        #expect(settings.diagnosticsEnabled)
-        #expect(!settings.captureChoices)
-        #expect(!settings.learningEnabled)
+        #expect(settings.diagnosticsEnabled && runtime.diagnostics.captureChoices)
+        settings.captureChoices = false
+        settings.learningEnabled = false
         type("tian")
         session.send(.character("2"))
         session.hide()
@@ -1136,7 +1146,7 @@ extension PredictionSessionTests {
 
     @Test func privacyBoundariesSuppressSamplesWithoutEnablingLearning() async throws {
         defer { cleanup() }
-        runtime.preferences.captureChoices = true
+        runtime.preferences.learningEnabled = false
         type("mima")
         session.send(.space)
         type("tian")
@@ -1158,7 +1168,8 @@ extension PredictionSessionTests {
 
     @Test func choiceUsesAbsoluteRankAndRecordsConfirmationMethodAfterNavigation() async throws {
         defer { cleanup() }
-        runtime.preferences.captureChoices = true
+        // Keep the same baseline order across repeated nondefault choices.
+        runtime.preferences.learningEnabled = false
         type("tian")
         session.send(.move(1))
         session.send(.enter)
@@ -1203,5 +1214,323 @@ extension PredictionSessionTests {
         #expect(stats.metrics.count == 3)
         let loadWords = try #require(runtime.preferences.loadChoices)
         #expect(try await loadWords().first?.contains("天 → 田") == true)
+    }
+}
+
+extension PredictionSessionTests {
+    @Test func fastTypingUsesOneForecastAndLearnsTheVisibleChoice() async throws {
+        let clock = ManualPredictionScheduler(predictor)
+        let target = InputSession(client: editor, runtime: runtime, predictionScheduler: clock)
+        defer { target.hide(); predictor.stop(); cleanup() }
+        predictor.scores = ["背景": -2.0]
+        confirm(in: target)
+        type("b", into: target)
+        try await clock.finish()
+        #expect(predictor.requests == ["今天"])
+        #expect(predictor.fallback.isEmpty)
+        type("eijing", into: target)
+        #expect(target.composition.candidates.prefix(2).map(\.text) == ["背景", "北京"])
+        #expect(predictor.requests.count == 1)
+        target.send(.character("2"))
+        #expect(editor.inserted == "今天北京")
+        #expect(runtime.engine.convert("beijing").match == .preferred)
+        #expect(runtime.engine.convert("beijing").candidates.first?.text == "北京")
+    }
+
+    @Test func slowTypingReusesTheForecastThatProducedThePassiveRow() async throws {
+        let (target, clock) = try modelSession()
+        defer { target.hide(); predictor.stop(); cleanup() }
+        predictor.scores = ["背景": -2.0]
+        confirm(in: target)
+        confirm(in: target)
+        try await clock.advance(by: 90)
+        try await clock.advance(by: 65)
+        try #require(runtime.panel.predictions(for: target) != nil)
+        type("b", into: target)
+        try await clock.finish()
+        type("eijing", into: target)
+        #expect(predictor.requests == ["今天今天"])
+        #expect(target.composition.candidates.first?.text == "背景")
+        target.send(.space)
+        #expect(editor.inserted == "今天今天背景")
+    }
+
+    @Test func lateAnswerCannotChangeDisplayedSpellingOrItsSpaceKey() async throws {
+        let clock = ManualPredictionScheduler(predictor)
+        let target = InputSession(client: editor, runtime: runtime, predictionScheduler: clock)
+        defer { target.hide(); predictor.stop(); cleanup() }
+        predictor.scores = ["背景": -1.0]
+        predictor.hold = true
+        confirm(in: target)
+        type("b", into: target)
+        try await clock.advance(by: 0)
+        try #require(predictor.isWaiting)
+        type("eijing", into: target)
+        let original = target.composition.candidates
+        try #require(original.first?.text == "北京")
+        predictor.release()
+        try await clock.finish()
+        #expect(target.composition.candidates == original)
+        target.send(.space)
+        #expect(editor.inserted == "今天北京")
+    }
+
+    @Test func typingDuringScoringOnlyChangesFutureKeys() async throws {
+        let (target, clock) = try modelSession()
+        defer { target.hide(); predictor.stop(); cleanup() }
+        predictor.scores = ["背景": -1.0]
+        predictor.hold = true
+        confirm(in: target)
+        confirm(in: target)
+        try await clock.advance(by: 90)
+        try #require(predictor.isWaiting)
+        type("be", into: target)
+        let original = target.composition.candidates
+        predictor.release()
+        try await clock.finish()
+        #expect(target.composition.candidates == original)
+        type("ijing", into: target)
+        #expect(predictor.requests.count == 1 && target.composition.candidates.first?.text == "背景")
+        #expect(runtime.panel.predictions(for: target) == nil)
+        target.send(.enter)
+        #expect(editor.inserted == "今天今天beijing")
+    }
+
+    @Test func turningOffTheModelOrMovingTheCaretDiscardsAllHints() async throws {
+        let clock = ManualPredictionScheduler(predictor)
+        let target = InputSession(client: editor, runtime: runtime, predictionScheduler: clock)
+        defer { target.hide(); predictor.stop(); cleanup() }
+        predictor.scores = ["背景": -2.0]
+        confirm(in: target)
+        editor.selection.location = 0
+        type("beijing", into: target)
+        try await clock.finish()
+        #expect(predictor.requests.isEmpty)
+        #expect(target.composition.candidates.first?.text == "北京")
+        target.send(.cancel)
+        editor.selection.location = editor.inserted.utf16.count
+        confirm(in: target)
+        type("b", into: target)
+        try await clock.finish()
+        #expect(predictor.requests.count == 1)
+        runtime.preferences.localQwenEnabled = false
+        type("eijing", into: target)
+        #expect(target.composition.candidates.first?.text == "北京")
+    }
+}
+
+extension PredictionSessionTests {
+    @Test func menuLowersLearnedWordWithoutCommittingAndRestoresItAcrossRestart() throws {
+        defer { cleanup() }
+        try beginPersonalizedSpelling()
+        let before = session.composition.candidates
+        let caret = editor.selection
+        let marked = editor.markedSelection
+        let menu = try #require(runtime.panel.candidateMenu(at: CGPoint(x: 12, y: 14)))
+        menu.performActionForItem(at: try #require(menu.items.firstIndex { $0.title == "降低优先级" }))
+        let lowered = session.composition.candidates
+        #expect(editor.inserted == "田" && editor.selection == caret && editor.markedSelection == marked)
+        #expect(lowered.first?.text == "天")
+        #expect(lowered.map(\.text).sorted() == before.map(\.text).sorted())
+        #expect(runtime.engine.convert("tian").candidates.first?.text == "田")
+        session.send(.toggleExpansion)
+        session.send(.toggleExpansion)
+        #expect(session.composition.candidates == lowered)
+        session.send(.cancel)
+        session.hide()
+        runtime.flushLearning()
+        let restarted = Runtime(lexicon: runtime.engine.lexicon, testMode: true, testDirectory: directory)
+        let next = InputSession(client: editor, runtime: restarted)
+        defer { next.hide(); restarted.flushLearning(); restarted.diagnostics.flush() }
+        restarted.panel.alphaValue = 0.001
+        type("tian", into: next)
+        #expect(next.composition.candidates == lowered)
+        let slot = try #require(lowered.firstIndex { $0.text == "田" })
+        let restore = try #require(next.candidateMenu(at: slot, text: "田"))
+        #expect(restore.isDemoted)
+        restore.perform(.restore)
+        #expect(next.composition.candidates == before)
+        next.candidateMenu(at: 0, text: "田")?.perform(.demote)
+        next.send(.character(Character(String(slot + 1))))
+        #expect(editor.inserted == "田田")
+    }
+
+    @Test func confirmedDeletionRemovesAllSpellingsAndManualCopiesButPreservesOtherWords() throws {
+        defer { cleanup() }
+        let phrases = directory.appending(path: "phrases.json")
+        let data = Data("""
+            [{"code":"bei jing","text":"北京"},{"code":"bj","text":"北京"},
+             {"code":"bei jing da xue","text":"北京大学"}]
+            """.utf8)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: phrases)
+        let app = Runtime(lexicon: runtime.engine.lexicon, testMode: true, testDirectory: directory)
+        app.panel.alphaValue = 0.001
+        let target = InputSession(client: editor, runtime: app)
+        defer { target.hide(); app.flushLearning(); app.diagnostics.flush() }
+        for code in ["beijing", "bj"] {
+            _ = app.engine.learnConfirmed(input: code, text: "北京", after: "我们想去")
+        }
+        type("beijing", into: target)
+        let menu = try #require(app.panel.candidateMenu(at: CGPoint(x: 15, y: 14)))
+        let confirmation = try #require(menu.items.first { $0.title == "彻底删除此词" }?.submenu)
+        #expect(app.preferences.phrases.count == 3)
+        confirmation.performActionForItem(at: 0)
+        #expect(editor.inserted.isEmpty && target.composition.raw == "beijing")
+        #expect(target.composition.candidates.first?.text == "背景")
+        #expect(app.preferences.phrases.map(\.text) == ["北京大学"])
+        #expect(app.engine.convert("beijingdaxue").candidates.first?.text == "北京大学")
+        for file in ["learned.json", "continuations.json", "personal-model.json"] {
+            let json = try String(contentsOf: directory.appending(path: file), encoding: .utf8)
+            #expect(!json.contains("北京"))
+        }
+        target.send(.space)
+        #expect(editor.inserted == "背景")
+        target.hide()
+        app.flushLearning()
+        let restarted = Runtime(lexicon: app.engine.lexicon, testMode: true, testDirectory: directory)
+        defer { restarted.flushLearning(); restarted.diagnostics.flush() }
+        #expect(restarted.preferences.phrases.map(\.text) == ["北京大学"])
+        for code in ["beijing", "bj", "bei'jing"] {
+            #expect(!restarted.engine.convert(code).candidates.contains { $0.text == "北京" })
+        }
+        #expect(!restarted.engine.predictions(after: "我们想去", limit: 9).contains("北京"))
+        #expect(restarted.engine.learnConfirmed(input: "bj", text: "北京", after: "我们想去") == nil)
+        #expect(restarted.engine.vetoesForecast("北京", input: "beijing", after: "我们想去"))
+        restarted.preferences.clearLearning?()
+        #expect(restarted.engine.candidatePreferences.isBlocked("北京"))
+    }
+
+    @Test func predictionMenuPreservesEveryVisibleWordAndDoesNotCommitOrDismissTheRow() async throws {
+        defer { cleanup() }
+        try enableModel()
+        let original = try await offer()
+        let word = try #require(original.first)
+        let strip = try #require(runtime.panel.candidateMenu(at: CGPoint(x: CandidateLayout.predictionHintWidth + 8, y: 14)))
+        strip.performActionForItem(at: try #require(strip.items.firstIndex { $0.title == "降低优先级" }))
+        let row = try #require(runtime.panel.predictions(for: session))
+        let now = row.cells.map(\.text)
+        #expect(now.first != word && now.sorted() == original.sorted() && row.selection == nil)
+        #expect(editor.inserted == "今天" && session.composition.context == "今天")
+        let lowered = try #require(now.firstIndex(of: word))
+        let menu = try #require(session.candidateMenu(at: lowered, text: word))
+        #expect(menu.isDemoted)
+        menu.perform(.restore)
+        #expect(runtime.panel.predictions(for: session)?.cells.map(\.text) == original)
+        session.candidateMenu(at: 0, text: word)?.perform(.demote)
+        #expect(try tab())
+        session.send(.character(Character(String(lowered + 1))))
+        #expect(editor.inserted == "今天" + word)
+        session.hide()
+        let next = try await offer()
+        let index = try #require(next.firstIndex(of: word))
+        #expect(index > 0)
+        session.candidateMenu(at: index, text: word)?.perform(.forget)
+        #expect(runtime.panel.predictions(for: session)?.cells.contains { $0.text == word } == false)
+        #expect(editor.inserted == "今天" + word + "今天")
+        #expect(!runtime.engine.predictions(after: "今天", limit: 9).contains(word))
+        #expect(try tab())
+        session.send(.space)
+        #expect(editor.inserted != "今天" + word + "今天" + word)
+    }
+
+    @Test func wordMenusRespectSecureMovedAndStaleClientsAndDoNotExposeSensitiveTerms() throws {
+        defer { cleanup() }
+        type("mima")
+        #expect(session.candidateMenu(at: 0, text: "密码") == nil)
+        session.send(.cancel)
+        type("beijing")
+        let menu = try #require(session.candidateMenu(at: 0, text: "北京"))
+        let old = editor.selection
+        editor.selection.location += 1
+        menu.perform(.forget)
+        editor.selection = old
+        editor.secureInput = true
+        menu.perform(.demote)
+        #expect(session.candidateMenu(at: 0, text: "北京") == nil)
+        editor.secureInput = false
+        session.send(.cancel)
+        type("beijing")
+        menu.perform(.forget)
+        #expect(!runtime.engine.candidatePreferences.hasBlockedWords)
+        #expect(runtime.engine.candidatePreferences.demotions(input: "beijing", after: "") == nil)
+        #expect(editor.inserted.isEmpty)
+    }
+
+    @Test func pausedLearningAllowsDeletingExistingRecordsWithoutReenablingIt() throws {
+        defer { cleanup() }
+        runtime.engine.scenario = .chat
+        for _ in 0..<2 {
+            _ = runtime.engine.learnConfirmed(input: "beijing", text: "北京", after: "我们准备去")
+        }
+        runtime.preferences.learningEnabled = false
+        type("beijing")
+        let menu = try #require(session.candidateMenu(at: 0, text: "北京"))
+        menu.perform(.forget)
+        #expect(!runtime.engine.learningEnabled && runtime.engine.continuationMemory == nil)
+        #expect(session.composition.candidates.first?.text == "背景")
+        for file in ["learned.json", "continuations.json", "personal-model.json", "personal-scenarios.json"] {
+            let json = try String(contentsOf: directory.appending(path: file), encoding: .utf8)
+            #expect(!json.contains("北京"))
+        }
+        runtime.preferences.learningEnabled = true
+        #expect(!runtime.engine.convert("beijing").candidates.contains { $0.text == "北京" })
+    }
+
+    @Test func manualPriorityAppliesAfterModelPromotionAndBlockedWordsCannotReturn() async throws {
+        let clock = ManualPredictionScheduler(predictor)
+        let target = InputSession(client: editor, runtime: runtime, predictionScheduler: clock)
+        defer { target.hide(); predictor.stop(); cleanup() }
+        predictor.scores = ["背景": -2]
+        func spell() async throws {
+            confirm(in: target)
+            type("b", into: target)
+            try await clock.finish()
+            type("eijing", into: target)
+        }
+        try await spell()
+        try #require(target.composition.candidates.first?.text == "背景")
+        target.candidateMenu(at: 0, text: "背景")?.perform(.demote)
+        #expect(target.composition.candidates.prefix(2).map(\.text) == ["北京", "背景"])
+        target.send(.cancel)
+        try await spell()
+        #expect(target.composition.candidates.prefix(2).map(\.text) == ["北京", "背景"])
+        target.candidateMenu(at: 1, text: "背景")?.perform(.forget)
+        target.send(.cancel)
+        try await spell()
+        #expect(!target.composition.candidates.contains { $0.text == "背景" })
+        #expect(editor.inserted == "今天今天今天")
+    }
+}
+
+extension PredictionSessionTests {
+    @Test func invalidCaretDuringPredictionDeletionRetiresOldClicks() async throws {
+        defer { cleanup() }
+        try enableModel()
+        let offered = try await offer()
+        let word = try #require(offered.first)
+        let menu = try #require(session.candidateMenu(at: 0, text: word))
+        editor.caretRect = .zero
+        menu.perform(.forget)
+        #expect(runtime.panel.predictions(for: session) == nil)
+        #expect(!session.send(.cycleTone))
+        #expect(editor.inserted == "今天")
+        #expect(runtime.engine.candidatePreferences.isBlocked(word))
+    }
+
+    @Test func disabledAutomationDoesNotExposeManualDemotionDuringSecureInput() throws {
+        defer { cleanup() }
+        runtime.preferences.learningEnabled = false
+        runtime.preferences.diagnosticsEnabled = false
+        runtime.preferences.localQwenEnabled = false
+        type("tian")
+        let menu = try #require(session.candidateMenu(at: 0, text: "天"))
+        menu.perform(.demote)
+        #expect(session.composition.candidates.first?.text == "田")
+        session.send(.cancel)
+        editor.secureInput = true
+        type("tian")
+        #expect(session.composition.candidates.first?.text == "天")
+        #expect(session.candidateMenu(at: 0, text: "天") == nil)
     }
 }

@@ -73,7 +73,8 @@ public struct PersonalDictionary: Sendable {
 
 public final class PinyinEngine: ContextualConversionEngine {
     public let language = "zh-Hans"
-    private let lexicon: Lexicon
+    public let lexicon: Lexicon
+    public let candidatePreferences = CandidatePreferences()
     private var modelRevision: UInt64 = 0
     public var languageModel: AssociationModel? {
         didSet { modelRevision &+= 1 }
@@ -151,7 +152,12 @@ public final class PinyinEngine: ContextualConversionEngine {
         predictions(after: context, limit: limit, workspace: nil)
     }
 
+    /// Number of leading Hanzi suggestions reserved by the last prediction.
+    /// Capture with the row, before suspending for optional model inference.
+    public private(set) var protectedContinuationPrefix = 0
+
     func predictions(after context: String, limit: Int, workspace: ContextWorkspace?) -> [String] {
+        protectedContinuationPrefix = 0
         guard limit > 0 else { return [] }
         let history = AssociationModel.history(context)
         guard history != 0 else { return [] }
@@ -162,6 +168,7 @@ public final class PinyinEngine: ContextualConversionEngine {
             history, after: context, limit: 9, recent: local?.recentWords(), evidence: evidence
         ) ?? []
         var row = lexicon.continuations(after: context, baseline: baseline)
+        var protection = baseline.first != row.first ? 1 : 0
         if let contextualModel, history >> 48 != 0 {
             let active = workspace ?? ContextWorkspace()
             if let continuationScorer, let languageModel, row.count >= 2 {
@@ -169,25 +176,39 @@ public final class PinyinEngine: ContextualConversionEngine {
                 let choices = ContinuationFusion.choices(row, after: context, association: languageModel,
                                                         model: contextualModel, workspace: active, evidence: evidence,
                                                         recall: continuationScorer.recall, familiar: familiar)
-                let protected = baseline.first != row.first
-                continuationScorer.rerank(&row, choices: choices, protect: protected, familiar: familiar)
+                continuationScorer.rerank(&row, choices: choices, protect: protection > 0, familiar: familiar)
+                if (choices.first?.features[15] ?? 0) >= 2 { protection = 1 }
                 if let wordMixer, let evidence {
                     let pool = WordMixer.pool(row, after: context, evidence: evidence, model: contextualModel,
                                               workspace: active, language: languageModel, memory: wordMixer.memory,
                                               expanded: wordMixer.expanded)
                     let topics = usesLearning && persistTopics
                         ? adaptation.topicScores(for: pool.map(\.word), after: context, model: contextualModel) : [:]
-                    wordMixer.combine(&row, pool: pool, familiar: familiar, topics: topics,
-                                      protect: protected || (choices.first?.features[15] ?? 0) >= 2)
+                    wordMixer.combine(&row, pool: pool, familiar: familiar, topics: topics, protect: protection > 0)
+                    if let head = row.first, topics[head] != nil ||
+                        (familiar?.strength(AssociationModel.history(head)) ?? 0) >= 1.45 {
+                        protection = 1
+                    }
                 }
             } else if context.utf8.count > 36 {
                 active.rerank(&row, after: context, model: contextualModel)
             }
         }
-        if usesLearning { adaptation.rerank(&row, after: context, model: contextualModel) }
+        if usesLearning {
+            let head = row.first
+            adaptation.rerank(&row, after: context, model: contextualModel)
+            if head != row.first { protection = 1 }
+        }
         let second = row.count > 1 ? row[1] : nil
-        if let local { row = local.predictions(after: context, baseline: row, limit: 9) }
-        personalModel?.predict(&row, after: context, scenario: scenario)
+        if let local {
+            row = local.predictions(after: context, baseline: row, limit: 9, protectedPrefix: &protection)
+        }
+        let personal = personalModel?.predict(&row, after: context, scenario: scenario) ?? 0
+        let protected = max(protection, personal)
+        let removed = candidatePreferences.hasBlockedWords
+            ? row.prefix(protected).filter(candidatePreferences.isBlocked).count : 0
+        if candidatePreferences.hasBlockedWords { row.removeAll(where: candidatePreferences.isBlocked) }
+        protectedContinuationPrefix = min(count, protected - removed)
         if row.isEmpty || count > 1, let emojis = EmojiIndex.shared?.predictions(after: context), !emojis.isEmpty {
             // Preserve a newly promoted personal continuation beside the head.
             let slot = row.count > 1 && row[1] != second ? 2 : min(1, row.count)
@@ -198,7 +219,8 @@ public final class PinyinEngine: ContextualConversionEngine {
 
     /// Only call after the client has confirmed an adjacent Chinese commit.
     public func recordContinuation(after context: String, text: String) {
-        guard usesLearning, !context.isEmpty, AssociationModel.history(context) != 0 else { return }
+        guard usesLearning, !candidatePreferences.isBlocked(text), !context.isEmpty,
+              AssociationModel.history(context) != 0 else { return }
         continuationMemory?.record(after: context, text: text)
     }
 
@@ -262,20 +284,50 @@ public final class PinyinEngine: ContextualConversionEngine {
     }
 
     public func recordSelection(input: String, text: String) {
-        if usesLearning { learning?.record(input: input, text: text) }
+        if usesLearning, !candidatePreferences.isBlocked(text) { learning?.record(input: input, text: text) }
+    }
+
+    public func vetoesForecast(_ text: String, input: String, after context: String) -> Bool {
+        candidatePreferences.isBlocked(text)
+            || personalModel?.vetoesForecast(text, input: input, after: context, scenario: scenario) == true
+    }
+
+    /// A user-initiated edit also applies to paused stores. Open detached
+    /// snapshots only for the deletion, without enabling automatic learning.
+    public func deleteCandidate(_ text: String, continuationFile: URL? = nil) throws {
+        guard !text.isEmpty else { return }
+        try candidatePreferences.block(text)
+        modelRevision &+= 1
+        learning?.forget(text)
+        if let continuationMemory {
+            continuationMemory.forget(text)
+        } else if let continuationFile {
+            let paused = ContinuationMemory(url: continuationFile)
+            paused.forget(text)
+            paused.flush()
+        }
+        personalization.forget(text)
+        adaptation.forget(text)
+        if !learningEnabled, let profileFile {
+            let paused = OnlineAdaptation(url: profileFile, model: contextualModel)
+            paused.forget(text)
+            paused.flush()
+        }
     }
 
     /// Called only after a client confirms an insertion. The caller owns
     /// the single-use reversal for this specific insertion point.
     public func learnConfirmed(input: String?, text: String, after context: String,
                                rejected: String? = nil) -> (() -> Void)? {
-        guard usesLearning else { return nil }
+        guard usesLearning, !candidatePreferences.isBlocked(text) else { resetPersonalContext(); return nil }
+        let rejected = rejected.flatMap { candidatePreferences.isBlocked($0) ? nil : $0 }
         let spelling = input.flatMap { learning?.record(input: $0, text: text) }
         let continuation = context.isEmpty ? nil
             : continuationMemory?.learn(after: context, text: text, reversible: true)
         let feedback = adaptation.learn(text: text, after: context, model: contextualModel)
         let enhanced = personalModel?.learn(input: input, text: text, after: context, rejected: rejected,
-                                            scenario: scenario, correct: correctionEnabled)
+                                            scenario: scenario, correct: correctionEnabled,
+                                            isBlocked: candidatePreferences.isBlocked)
         guard spelling != nil || continuation != nil || feedback != nil || enhanced != nil else { return nil }
         return { spelling?(); continuation?(); feedback?(); enhanced?() }
     }
@@ -368,7 +420,7 @@ public final class PinyinEngine: ContextualConversionEngine {
         if input.utf8.first == UInt8(ascii: "u"), let strokes {
             let custom = !personal.entries.isEmpty &&
                 personal.entries[input.utf8.reduce(Lexicon.seed, Lexicon.step)]?.contains { $0.spelling == input } == true
-            if !custom, let result = strokes.convert(input) { return result }
+            if !custom, let result = strokes.convert(input) { return candidatePreferences.filtering(result) }
         }
         var typed: [UInt8] = []
         var ends: [Int] = []
@@ -575,7 +627,8 @@ public final class PinyinEngine: ContextualConversionEngine {
         }
         // Explicit entries take precedence, including when an older selection
         // was saved for this spelling before the shortcut existed.
-        let stored = usesLearning && !personalized ? learning?.ranked(for: input) ?? [] : []
+        let preference = usesLearning && !personalized ? learning?.ranking(for: input) : nil
+        let stored = preference?.words ?? []
         // A prior initials choice is evidence, not a new dictionary shortcut.
         // Run the full context decoder even on a learned code. Otherwise
         // a one-off choice suppresses retrieval for every subsequent topic.
@@ -619,6 +672,7 @@ public final class PinyinEngine: ContextualConversionEngine {
         var rescored: [Hypothesis] = []
         var initials = [String]()
         var secondaryInitials = [String]()
+        var protectsFirst = preferComplete || retryAfterDeletion || forced != 0
         if !personalized, learned == nil, let model = languageModel, !edges.isEmpty,
            let best = routes[0], let head = best.head, best.end < n || history != 0 {
             let memory = usesLearning && !preferComplete && !retryAfterDeletion && forced == 0
@@ -658,9 +712,9 @@ public final class PinyinEngine: ContextualConversionEngine {
                 }
             }
             if !initials.isEmpty, let familiar, !familiar.readings.isEmpty {
-                promoteFamiliar(&initials, length: n, after: preceding, matches: familiar)
+                if promoteFamiliar(&initials, length: n, after: preceding, matches: familiar) { protectsFirst = true }
             }
-            memory?.prioritize(&initials, after: preceding)
+            if memory?.prioritize(&initials, after: preceding) == true { protectsFirst = true }
             if let first = initials.first {
                 add(first, n)
             } else {
@@ -840,7 +894,11 @@ public final class PinyinEngine: ContextualConversionEngine {
                 (activeGraph?.longContext ?? ContextWorkspace()).rerank(&result, length: n, after: preceding,
                                                                           model: contextualModel)
             }
-            if usesLearning { adaptation.rerank(&result, length: n, after: preceding, model: contextualModel) }
+            if usesLearning {
+                let before = result.first?.text
+                adaptation.rerank(&result, length: n, after: preceding, model: contextualModel)
+                if result.first?.text != before { protectsFirst = true }
+            }
         }
         if !personalized, !preferComplete, !retryAfterDeletion, forced == 0, n >= 2,
            match != .literalPrefix, let model = personalModel {
@@ -857,10 +915,25 @@ public final class PinyinEngine: ContextualConversionEngine {
             // A repair may consume every key while still being a typo path.
             // Keep decoder floors when an exact word or sentence is available.
             if hasExact || match != .full {
-                model.rank(&result, input: input, after: preceding, scenario: scenario, learned: learned != nil) { word in
+                let personalLead = model.rank(&result, input: input, after: preceding,
+                                              scenario: scenario, learned: learned != nil) { word in
                     !hasExact || full.contains { $0.match == .exact && $0.text == word }
                 }
+                if personalLead { protectsFirst = true }
             }
+        }
+        if let prior = contextualChoice, result.first?.text == prior { protectsFirst = true }
+        // Match.full also covers sentences decoded from multiple words.
+        // Mark a direct whole-word reading separately from those and repairs.
+        if hasExact, let head = result.first, !head.isCorrection, !head.isSupplementary,
+           head.consumed == n, full.contains(where: { $0.match == .exact && $0.text == head.text }) {
+            result[0] = Candidate(head.text, consumed: head.consumed, reading: .exact)
+        }
+        // A single use of a full spelling in another sentence should not
+        // lock every future context to that homophone. Keep .preferred for
+        // language mixing and require a stronger, exact challenger downstream.
+        if match == .preferred, history == 0 || preference?.single != true || result.first?.isExactReading != true {
+            protectsFirst = true
         }
         // Symbols are presentation choices. Keep every decoding, correction
         // and personal ranking stage independent of the Unicode repertoire.
@@ -891,7 +964,8 @@ public final class PinyinEngine: ContextualConversionEngine {
             }
             marked.append(byte)
         }
-        return Conversion(markedText: String(decoding: marked, as: UTF8.self), candidates: result, match: match)
+        return candidatePreferences.filtering(Conversion(markedText: String(decoding: marked, as: UTF8.self),
+                                                         candidates: result, match: match, protectsFirst: protectsFirst))
     }
 }
 
@@ -899,12 +973,12 @@ private extension PinyinEngine {
     /// Score only independently verified, same-length dictionary readings.
     /// A stored phrase cannot invent a pronunciation or preempt a shortcut.
     private func promoteFamiliar(_ row: inout [String], length: Int, after context: String,
-                                 matches: InitialsIndex.FamiliarMatches) {
+                                 matches: InitialsIndex.FamiliarMatches) -> Bool {
         let familiar = matches.profile
         let verified = matches.readings.compactMap { term in
             InitialsIndex.text(term.word, length: length).map { (term, $0) }
         }
-        if let head = row.first, !context.hasSuffix(head), verified.contains(where: { $0.1 == head }) { return }
+        if let head = row.first, !context.hasSuffix(head), verified.contains(where: { $0.1 == head }) { return true }
         let topics = adaptation.topicScores(for: verified.map { $0.1 }, after: context, model: contextualModel)
         var best: (word: String, gain: Float, target: Int)?
         for (reading, word) in verified where !context.hasSuffix(word) {
@@ -926,9 +1000,10 @@ private extension PinyinEngine {
             guard (target < previous), gain > (best?.gain ?? -.infinity) else { continue }
             best = (word, gain, target)
         }
-        guard let best else { return }
+        guard let best else { return false }
         row.removeAll { $0 == best.word }
         row.insert(best.word, at: min(row.count, best.target))
+        return best.target == 0
     }
 
     private func collectCorrections(row result: [Candidate], keys: [UInt8], routes: [Route?], full: [Word],
@@ -1069,8 +1144,9 @@ extension PinyinEngine: CandidateRefining {
         }
         guard let catalog else { return Conversion(markedText: conversion.markedText, candidates: []) }
         let words = catalog.filtered(conversion.candidates, tone: tone, spelling: conversion.markedText)
-        return Conversion(markedText: catalog.markedText(conversion.markedText, tone: tone),
-                          candidates: catalog.refined(words, by: category, spelling: conversion.markedText))
+        let refined = Conversion(markedText: catalog.markedText(conversion.markedText, tone: tone),
+                                 candidates: catalog.refined(words, by: category, spelling: conversion.markedText))
+        return category == .structure ? candidatePreferences.filtering(refined) : refined
     }
 
     public func annotation(for candidate: Candidate, category: CandidateCategory) -> String? {

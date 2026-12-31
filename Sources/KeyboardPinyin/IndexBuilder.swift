@@ -49,7 +49,9 @@ extension Lexicon {
                 }
                 if (2...4).contains(parts.count), text.utf8.count == parts.count * 3,
                    text.unicodeScalars.allSatisfy({ (0x4e00..<0xa000).contains($0.value) }) {
-                    let reading = Word(text: String(initials[0]), frequency: frequency, boundaries: 1, match: .exact)
+                    // Retain the complete pronunciation for fast validation of
+                    // predicted words. Older clients only inspect its first byte.
+                    let reading = Word(text: full, frequency: frequency, boundaries: Word.mask(parts), match: .exact)
                     groups[Self.readingPrefix + text, default: []].append(reading)
                     Self.indexCompletions(parts, initials: initials, word: text,
                                           frequency: frequency, groups: &groups)

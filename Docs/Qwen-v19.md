@@ -1,6 +1,8 @@
 # v19 本机千问与离线教师
 
-本轮有两条独立路径。开发时用公开训练语料离线计算候选分数，给本机小模型提供训练信号。另有一项可选功能，在上屏后用本机千问给多字续词打分并提出新词。两者共用同一个 [C++ 评分程序](../Tools/Language/LocalQwen/score.cpp)，均不使用网络推理服务。普通应用构建、安装和启动都不下载千问，不链接外部推理库。实时增强默认关闭。
+> 这是 v19 的历史记录。从 keyboard 0.16.0 开始，千问随应用提供，无需手动准备。当前行为见[使用说明](Usage.md#本机千问增强)、[对照测试](Qwen-v20.md)和[内置版测试](Qwen-v21.md)。
+
+本轮有两条独立路径。开发时用公开训练语料离线计算候选分数，给本机小模型提供训练信号。另有一项可选功能，在上屏后用本机千问给多字续词打分并提出新词。两者共用同一个 [C++ 评分程序](../Tools/Language/LocalQwen/score.cpp)，均不使用网络推理服务。0.14.0 和 0.15.0 默认开启增强开关，仍需单独安装组件。
 
 ## 手动准备
 
@@ -14,7 +16,7 @@ Tools/Language/LocalQwen/prepare.sh --fetch
 Tools/Language/LocalQwen/prepare.sh --install
 ```
 
-只需个人使用时可直接执行 `Tools/Language/LocalQwen/prepare.sh --fetch --install`。脚本会将资源放入 `~/Library/Application Support/keyboard/LocalQwen`，不会更改开关。安装后重新打开 keyboard 设置，先开启「上屏后显示联想词」，再开启「本机千问增强」。两个开关中任意一个关掉，都会停止辅助进程。学习开关与千问相互独立。如安装目录已存在，脚本会停止，避免覆盖已有安装。更新前先关闭功能，将原目录移到其他位置再准备。移除功能时，关闭开关后只需移走这个目录。普通学习文件位于上一级目录。开发版可显式指定 `KEYBOARD_QWEN_DIR`，发布版忽略该变量。
+以上命令只用于旧版本或需要独立模型目录的评测工具。加 `--install` 将写入 `~/Library/Application Support/keyboard/LocalQwen`，脚本会拒绝覆盖已有目录。0.16.0 的输入法仅读取应用包中的组件。
 
 [准备脚本](../Tools/Language/LocalQwen/prepare.sh)锁定并逐一校验以下输入。
 

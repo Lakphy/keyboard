@@ -81,22 +81,28 @@ private struct EditorPane: NSViewRepresentable {
 }
 
 private struct TrialView: View {
+    let onReturn: (() -> Void)?
     let editor: TrialEditor
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
                 Text("试试").foregroundStyle(.secondary)
-                ForEach(["kaixin", "pingguogs", "jsj", "xi'an"], id: \.self) { code in
+                ForEach(["nihao", "kaixin", "jsj", "xi'an"], id: \.self) { code in
                     Button(code) { editor.sample(code) }.buttonStyle(.glass)
                 }
                 Spacer()
-                Button { Runtime.shared.showSettings() } label: {
-                    Label("设置", systemImage: "gearshape")
-                }.buttonStyle(.glass)
+                if let onReturn {
+                    Button("安装与使用", systemImage: "arrow.left", action: onReturn).buttonStyle(.glass)
+                }
             }
             .padding(.horizontal, 20).padding(.vertical, 13)
             Divider()
-            EditorPane(editor: editor).background(.background)
+            VStack(alignment: .leading, spacing: 0) {
+                Text("这里可直接试打，无需切换输入法。输入 nihao，再按空格得到「你好」。")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .padding(.horizontal, 26).padding(.top, 20)
+                EditorPane(editor: editor)
+            }.background(.background)
             Divider()
             HStack(spacing: 20) {
                 Text("空格选词")
@@ -122,8 +128,8 @@ private struct TrialView: View {
     let editor = TrialEditor(frame: NSRect(x: 0, y: 0, width: 680, height: 260))
     let window: NSWindow
 
-    init() {
-        let controller = NSHostingController(rootView: TrialView(editor: editor))
+    init(onReturn: (() -> Void)? = nil) {
+        let controller = NSHostingController(rootView: TrialView(onReturn: onReturn, editor: editor))
         window = NSWindow(contentViewController: controller)
         window.title = "keyboard · 拼音试打"
         window.isReleasedWhenClosed = false
@@ -135,6 +141,5 @@ private struct TrialView: View {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         window.makeFirstResponder(editor)
-        editor.sample("kaixin")
     }
 }

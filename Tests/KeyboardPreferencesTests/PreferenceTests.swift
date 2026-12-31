@@ -101,20 +101,110 @@ struct PreferenceStoreTests {
         let store = PreferenceStore(directory: directory)
         #expect(store.pageSize == 7)
         #expect(store.chinesePunctuation)
-        #expect(!store.learningEnabled)
+        #expect(store.learningEnabled)
         var changes = 0
         store.onChange = { changes += 1 }
         store.pageSize = 4
         #expect(store.pageSize == 5)
         store.pageSize = 20
         store.pageSize = 9
-        store.learningEnabled = true
+        store.learningEnabled = false
         store.chinesePunctuation = false
         #expect(changes == 4)
         let restored = PreferenceStore(directory: directory)
         #expect(restored.pageSize == 9)
         #expect(!restored.chinesePunctuation)
-        #expect(restored.learningEnabled)
+        #expect(!restored.learningEnabled)
+    }
+
+    @Test func newInstallEnablesLocalFeaturesAndRespectsSavedOptOuts() {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PreferenceStore(directory: directory)
+        #expect(store.automaticSizing && store.chinesePunctuation && store.correctionEnabled)
+        #expect(store.showPredictions && store.localQwenEnabled && !store.qwenAvailable)
+        #expect(store.learningEnabled && store.persistTopics && store.enhancedLearning && store.separateScenarios)
+        #expect(store.diagnosticsEnabled && store.captureChoices)
+        #expect(!store.canEnableAllLocalFeatures)
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+        store.localQwenEnabled = false
+        store.persistTopics = false
+        store.enhancedLearning = false
+        store.learningEnabled = false
+        store.diagnosticsEnabled = false
+        let restored = PreferenceStore(directory: directory)
+        #expect(!restored.localQwenEnabled && restored.showPredictions)
+        #expect(!restored.learningEnabled && !restored.persistTopics)
+        #expect(!restored.enhancedLearning && !restored.separateScenarios)
+        #expect(!restored.diagnosticsEnabled && !restored.captureChoices)
+    }
+
+    @Test func enableAllPublishesOneCompleteSnapshotWithoutResettingTypingPreferences() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appending(path: "preferences.json")
+        let legacy = Data("""
+        {"pageSize":6,"chinesePunctuation":false,"correctionEnabled":false,
+         "showPredictions":false,"learningEnabled":false,"diagnosticsEnabled":false}
+        """.utf8)
+        try legacy.write(to: file)
+        let store = PreferenceStore(directory: directory)
+        #expect(store.canEnableAllLocalFeatures && !store.learningEnabled && !store.captureChoices)
+        #expect(try Data(contentsOf: file) == legacy)
+        var changes = 0
+        store.onChange = { [directory] in
+            changes += 1
+            let saved = PreferenceStore(directory: directory)
+            #expect(saved.errorMessage == nil && saved.fixedPageSize == 6)
+            #expect(!saved.chinesePunctuation && !saved.correctionEnabled)
+            #expect(saved.showPredictions && saved.localQwenEnabled && !saved.qwenAvailable)
+            #expect(saved.learningEnabled && saved.persistTopics && saved.enhancedLearning && saved.separateScenarios)
+            #expect(saved.diagnosticsEnabled && saved.captureChoices)
+        }
+        store.enableAllLocalFeatures()
+        #expect(!store.canEnableAllLocalFeatures && store.errorMessage == nil)
+        store.enableAllLocalFeatures()
+        #expect(changes == 1)
+    }
+
+    @Test func failedBulkEnableLeavesAllOptOutsInEffect() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PreferenceStore(directory: directory)
+        store.showPredictions = false
+        store.localQwenEnabled = false
+        store.learningEnabled = false
+        store.diagnosticsEnabled = false
+        try FileManager.default.removeItem(at: directory)
+        try Data().write(to: directory)
+        var changes = 0
+        store.onChange = { changes += 1 }
+        store.enableAllLocalFeatures()
+        #expect(changes == 0 && store.errorMessage != nil && store.canEnableAllLocalFeatures)
+        #expect(!store.showPredictions && !store.localQwenEnabled && !store.learningEnabled)
+        #expect(!store.diagnosticsEnabled && !store.captureChoices)
+    }
+
+    @Test func previewChangesStayInMemoryWithoutPersonalData() async throws {
+        let trial = PreferenceStore.preview()
+        #expect(!trial.canEnableAllLocalFeatures)
+        trial.enableAllLocalFeatures()
+        var changes = 0
+        trial.onChange = { changes += 1 }
+        trial.chinesePunctuation = false
+        trial.learningEnabled = true
+        trial.persistTopics = true
+        trial.enhancedLearning = true
+        trial.separateScenarios = true
+        trial.diagnosticsEnabled = true
+        trial.captureChoices = true
+        trial.localQwenEnabled = true
+        #expect(!trial.chinesePunctuation && PreferenceStore.preview().chinesePunctuation)
+        #expect(changes == 1 && trial.errorMessage == nil)
+        #expect(!trial.learningEnabled && !trial.persistTopics)
+        #expect(!trial.enhancedLearning && !trial.separateScenarios)
+        #expect(!trial.diagnosticsEnabled && !trial.captureChoices && !trial.localQwenEnabled)
+        let phrase = try UserPhrase(code: "qp", text: "青苹")
+        await #expect(throws: PhraseError.unavailable) { try await trial.save(phrase, replacing: nil) }
+        #expect(trial.phrases.isEmpty)
     }
 
     @Test func mutationAndImport() async throws {
@@ -138,6 +228,27 @@ struct PreferenceStoreTests {
         #expect(changes == 4)
     }
 
+    @Test func onlyAnExplicitAdditionRestoresADeletedCandidate() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PreferenceStore(directory: directory)
+        let first = try UserPhrase(code: "qp", text: "青苹")
+        let second = try UserPhrase(code: "qing ping", text: "青苹")
+        let longer = try UserPhrase(code: "qpg", text: "青苹果")
+        var restored: [String] = []
+        store.onPhraseAdded = { restored.append($0) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let source = directory.appending(path: "sample.tsv")
+        try PhraseFile.export([first, second, longer]).write(to: source)
+        _ = try await store.importFile(source)
+        try store.removePhrases(matching: first.text)
+        #expect(PreferenceStore(directory: directory).phrases == [longer])
+        _ = try await store.importFile(source)
+        #expect(restored.isEmpty)
+        try store.removePhrases(matching: first.text)
+        try await store.save(first, replacing: nil)
+        #expect(restored == ["青苹"])
+    }
+
     @Test func protectsUnreadableDictionary() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -146,6 +257,8 @@ struct PreferenceStoreTests {
         try bytes.write(to: source)
         let store = PreferenceStore(directory: directory)
         #expect(store.errorMessage != nil)
+        #expect(!store.canEditCandidates)
+        #expect(throws: PhraseError.unavailable) { try store.removePhrases(matching: "青苹") }
         let item = try UserPhrase(code: "qp", text: "青苹")
         await #expect(throws: PhraseError.unavailable) { try await store.save(item, replacing: nil) }
         #expect(try Data(contentsOf: source) == bytes)

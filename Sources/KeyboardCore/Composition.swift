@@ -55,6 +55,9 @@ public final class Composition {
     public private(set) var raw = ""
     public private(set) var display = ""
     public private(set) var candidates: [Candidate] = []
+    // Keep the decoded, mixed row only when a manual adjustment changed it.
+    // Restoring priority must also restore a word supplied by a late ranker.
+    private var beforeDemotion: [Candidate]?
     public private(set) var selection = 0
     public private(set) var expanded = false
     public private(set) var revision: UInt64 = 0
@@ -95,6 +98,7 @@ public final class Composition {
     }
     private func publish(_ primary: Conversion) {
         invalidateRows()
+        beforeDemotion = nil
         // Keep unfiltered and every segment conversion in the primary language.
         // Tone filters and categories always start from the original reading.
         let conversion: Conversion
@@ -159,6 +163,89 @@ public final class Composition {
     public private(set) var category = CandidateCategory.frequency
     public private(set) var tone = 0
     private var unfiltered: Conversion?
+    public var primaryMatch: Conversion.Match? { unfiltered?.match }
+
+    public var allowsCandidateEdits: Bool {
+        isActive && !isWordCompletion && !isLiteral && tone == 0 && category == .frequency &&
+        editPoint == nil && segmentEnd == nil && selectedParts.isEmpty && pendingPeriod == nil &&
+        primaryMatch != .stroke && primaryMatch != .literalPrefix && !raw.contains(where: \.isSpellingSeparator)
+    }
+
+    /// Reorder the exact row used by Space, clicks and digits. Always start
+    /// from its original order so navigation cannot compound the penalty.
+    public func applyDemotions(_ demoted: ((String) -> Bool)?, visibleCount: ([Candidate]) -> Int) {
+        guard allowsCandidateEdits, demoted != nil || beforeDemotion != nil else { return }
+        let original = beforeDemotion ?? candidates
+        var row = original
+        if let demoted {
+            let end = min(row.count, max(0, visibleCount(original)))
+            let length = raw.utf8.count
+            for range in [0..<end, end..<row.count] {
+                // One-letter contextual completions may move among each
+                // other, but never replace a normal phonetic candidate.
+                for supplementary in [false, true] {
+                    CandidatePriority.lower(&row, in: range, demoted: demoted) { item in
+                        item.consumed == length && item.isSupplementary == supplementary ? item.text : nil
+                    }
+                }
+            }
+        }
+        beforeDemotion = row == original ? nil : original
+        if candidates != row {
+            candidates = row
+            invalidateRows()
+        }
+    }
+
+    /// A cached contextual vote can only act on the initial spelling row.
+    /// Never change the user's selection, a partial segment, or a second
+    /// dictionary's lead (including an exact English word).
+    public var allowsContextualRanking: Bool {
+        guard let primary = unfiltered, !primary.protectsFirst, !isWordCompletion, beforeDemotion == nil,
+              !navigating, !expanded, selection == 0, tone == 0, category == .frequency,
+              editPoint == nil, segmentEnd == nil, selectedParts.isEmpty, pendingPeriod == nil, !isLiteral,
+              let head = candidates.first, !head.isSupplementary, head.consumed == raw.utf8.count,
+              head == primary.candidates.first, raw.utf8.allSatisfy({ (97...122).contains($0) }) else { return false }
+        return true
+    }
+
+    /// Promote one verified reading synchronously, before presenting the row.
+    /// New entries must carry spelling evidence supplied by the decoder.
+    /// Keep the old default and its symbols together. Do not run a second
+    /// language mix, which could change a visible English slot independently.
+    @discardableResult
+    public func promoteCandidate(_ candidate: Candidate, revision: UInt64) -> Bool {
+        guard self.revision == revision, allowsContextualRanking, let primary = unfiltered,
+              !candidate.isSupplementary, candidate.consumed == raw.utf8.count,
+              primary.match != .preferred || candidate.isExactReading,
+              !candidate.text.isEmpty, candidate.text != candidates.first?.text,
+              candidate.text.unicodeScalars.allSatisfy({ (0x4e00...0x9fff).contains($0.value) }) else { return false }
+        var promoted = candidate
+        var words = primary.candidates
+        let mixed = words != candidates
+        if let i = words.firstIndex(where: { $0.text == candidate.text }) {
+            guard words[i] == candidate else { return false }
+            if words[i].reading != .unspecified { promoted = words[i] }
+            words.remove(at: i)
+        } else {
+            guard candidate.reading != .unspecified else { return false }
+        }
+        words.insert(promoted, at: 0)
+        if mixed {
+            if let i = candidates.firstIndex(where: { $0.text == promoted.text }) {
+                guard candidates[i] == promoted else { return false }
+                candidates.remove(at: i)
+            }
+            candidates.insert(promoted, at: 0)
+        } else {
+            candidates = words
+        }
+        unfiltered = Conversion(markedText: primary.markedText, candidates: words, match: primary.match,
+                                protectsFirst: true)
+        invalidateRows()
+        return true
+    }
+
     public func annotation(for item: Candidate) -> String? {
         (engine as? any CandidateRefining)?.annotation(for: item, category: category)
     }
@@ -199,6 +286,7 @@ public final class Composition {
         editPoint = nil
         segmentEnd = nil
         unfiltered = nil
+        beforeDemotion = nil
         tone = 0
         category = .frequency
         invalidateRows()
@@ -488,6 +576,7 @@ public final class Composition {
             if pendingPeriod != nil { raw.append(".") }
             pendingPeriod = nil
             candidates = []
+            beforeDemotion = nil
             selection = 0
             invalidateRows()
             expanded = false
